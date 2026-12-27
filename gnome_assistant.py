@@ -111,9 +111,21 @@ from ui.dialogs import AccountManagerDialog, ModelSelectorDialog, AddCustomModel
 from ui.pip_terminal import PipTerminalCard
 from ui.code_viewer import AgentCodeViewer
 from ui.explorer import VSCodeExplorerView
-from ui.workspace_layout import WorkspaceLayoutManager, WorkspaceSectionPane
+from ui.workspace_layout import (
+    WorkspaceLayoutManager,
+    WorkspaceSectionPane,
+    build_tree_from_preset,
+    detect_preset_id,
+    flatten_tree_leaves,
+    normalize_layout_tree,
+)
 from ui.terminal_renderer import TerminalRenderer
-from ui.popovers import create_mode_popover, create_voice_popover, create_account_popover
+from ui.popovers import (
+    create_account_popover,
+    create_mode_popover,
+    create_voice_popover,
+    create_workspace_layout_popover,
+)
 from ui.task_banner import TelegramTaskBanner
 from ui.input_dock import InputDock
 from ui.sidebar import AssistantSidebar
@@ -384,6 +396,21 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
         _menu_row(self.stream_toggle_btn, "window-pop-out-symbolic", "Live Stream View")
         menu_box.append(self.stream_toggle_btn)
 
+        self.layout_menu_btn = Gtk.Button()
+        self.layout_menu_btn.add_css_class("flat")
+        self.layout_menu_btn.add_css_class("menu-row-btn")
+        self.layout_menu_btn.set_tooltip_text(
+            "Organize Workspace Panes (Side-by-Side, Top/Bottom, 2+1 Full Width & Single Width)"
+        )
+
+        def _layout_from_menu(_btn) -> None:
+            menu_pop.popdown()
+            GLib.idle_add(lambda: (self._on_workspace_layout_btn_clicked(self.menu_btn), False)[1])
+
+        self.layout_menu_btn.connect("clicked", _layout_from_menu)
+        _menu_row(self.layout_menu_btn, "view-grid-symbolic", "Workspace Layout")
+        menu_box.append(self.layout_menu_btn)
+
         _menu_sep()
 
         # --- Sessions ---
@@ -602,12 +629,23 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
         paste_exp_btn.connect("clicked", lambda _: self.explorer.paste_from_clipboard())
         self.explorer_pane.add_custom_action(paste_exp_btn)
 
+        def _make_layout_btn() -> Gtk.Button:
+            btn = Gtk.Button(
+                tooltip_text="Organize Workspace Panes (Top/Bottom, Side-by-Side, 2+1 Full Width)"
+            )
+            btn.set_icon_name("view-grid-symbolic")
+            btn.add_css_class("flat")
+            btn.add_css_class("section-reorder-btn")
+            btn.connect("clicked", lambda b: self._on_workspace_layout_btn_clicked(b))
+            return btn
+
         ref_btn = Gtk.Button(tooltip_text="Refresh File Tree")
         ref_btn.set_icon_name("view-refresh-symbolic")
         ref_btn.add_css_class("flat")
         ref_btn.add_css_class("section-reorder-btn")
         ref_btn.connect("clicked", lambda _: self.explorer.rescan())
         self.explorer_pane.add_custom_action(ref_btn)
+        self.explorer_pane.add_custom_action(_make_layout_btn())
 
         # Telegram Task Banner (Positioned inside Sidebar directly below Recent Sessions)
         self.task_banner = TelegramTaskBanner(
@@ -659,6 +697,7 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
         split_btn.add_css_class("section-reorder-btn")
         split_btn.connect("clicked", lambda _: self._on_toggle_split_view())
         self.terminal_pane.add_custom_action(split_btn)
+        self.terminal_pane.add_custom_action(_make_layout_btn())
 
         # Section 3: File View Section
         self.code_viewer_stack = Gtk.Stack()
@@ -687,12 +726,13 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
         pip_btn.connect("clicked", lambda _: self._on_toggle_stream_view())
         self.code_viewer_pane.add_custom_action(pip_btn)
 
-        split_btn = Gtk.Button(tooltip_text="Toggle Side-by-Side Split View")
+        split_btn = Gtk.Button(tooltip_text="Toggle Split View")
         split_btn.set_icon_name("view-dual-symbolic")
         split_btn.add_css_class("flat")
         split_btn.add_css_class("section-reorder-btn")
         split_btn.connect("clicked", lambda _: self._on_toggle_split_view())
         self.code_viewer_pane.add_custom_action(split_btn)
+        self.code_viewer_pane.add_custom_action(_make_layout_btn())
 
         close_btn = Gtk.Button(tooltip_text="Close File View & Restore Terminal")
         close_btn.set_icon_name("window-close-symbolic")
@@ -2630,8 +2670,119 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
 
     def _on_workspace_layout_changed(self, new_order: List[str]):
         if hasattr(self, "workspace_layout") and self.workspace_layout and new_order:
+            cfg = settings_manager.get_workspace_layout()
+            cfg_tree = normalize_layout_tree(cfg.get("layout_tree"), new_order)
+            preset_id = detect_preset_id(cfg_tree)
+            if flatten_tree_leaves(cfg_tree) != list(new_order):
+                cfg_tree = build_tree_from_preset(preset_id, new_order)
             self.workspace_layout.order = list(new_order)
+            self.workspace_layout.layout_tree = cfg_tree
+            self.workspace_layout.ratio_0, self.workspace_layout.ratio_1 = (
+                self.workspace_layout._default_ratios_for_tree()
+            )
             self.workspace_layout.rebuild_layout()
+
+    def _on_workspace_layout_btn_clicked(self, anchor_btn: Gtk.Widget):
+        """Opens the 2D workspace layout switcher popover anchored to a header or menu button."""
+        if not hasattr(self, "workspace_layout") or not self.workspace_layout:
+            return
+        wl = self.workspace_layout
+        visible = {
+            sid: wl.is_section_visible(sid)
+            for sid in ("explorer", "terminal", "code_viewer")
+        }
+        pop = create_workspace_layout_popover(
+            parent_btn=anchor_btn,
+            current_preset=wl.get_current_preset_id(),
+            current_order=list(wl.order),
+            visible_sections=visible,
+            on_apply_preset=self._on_apply_workspace_preset,
+            on_toggle_section=self._on_toggle_workspace_section,
+        )
+        pop.popup()
+
+    def _ensure_code_viewer_loaded_for_tab(self, tab: Optional[SessionTab]) -> None:
+        if not tab or not getattr(tab, "code_viewer", None):
+            return
+        target_f = getattr(tab, "last_agent_file", None)
+        if not tab.code_viewer.current_file_path and target_f:
+            tab.code_viewer.open_file(target_f)
+        tab.code_viewer.set_visible(True)
+
+    def _on_apply_workspace_preset(
+        self,
+        preset_id: str,
+        order: Optional[List[str]] = None,
+        show_all: bool = False,
+    ):
+        """Applies a 1D/2D workspace split preset and optionally reveals all three panes."""
+        wl = getattr(self, "workspace_layout", None)
+        if not wl:
+            return
+        wl.apply_preset(preset_id, order=order)
+        if not show_all:
+            return
+
+        if hasattr(self, "explorer_toggle_btn") and self.explorer_toggle_btn:
+            if not self.explorer_toggle_btn.get_active():
+                self.explorer_toggle_btn.set_active(True)
+            else:
+                wl.set_section_visible("explorer", True)
+                if hasattr(self, "explorer") and self.explorer:
+                    self.explorer.set_visible(True)
+        else:
+            wl.set_section_visible("explorer", True)
+
+        tab = getattr(self, "_active_tab", None)
+        if tab:
+            self._ensure_code_viewer_loaded_for_tab(tab)
+            tab.set_view_mode("split", user_initiated=True)
+            wl.set_section_visible("terminal", True)
+            wl.set_section_visible("code_viewer", True)
+            self._sync_code_viewer_header()
+        else:
+            wl.set_section_visible("terminal", True)
+            wl.set_section_visible("code_viewer", True)
+
+    def _on_toggle_workspace_section(self, section_id: str, visible: bool):
+        """Shows or hides an individual workspace pane while keeping tab view mode synchronized."""
+        wl = getattr(self, "workspace_layout", None)
+        if not wl:
+            return
+
+        if section_id == "explorer":
+            if hasattr(self, "explorer_toggle_btn") and self.explorer_toggle_btn:
+                if self.explorer_toggle_btn.get_active() != visible:
+                    self.explorer_toggle_btn.set_active(visible)
+                    return
+            wl.set_section_visible("explorer", visible)
+            if hasattr(self, "explorer") and self.explorer:
+                self.explorer.set_visible(visible)
+                if visible:
+                    self.explorer.rescan(force=True)
+            return
+
+        tab = getattr(self, "_active_tab", None)
+        if section_id == "code_viewer":
+            if visible:
+                self._ensure_code_viewer_loaded_for_tab(tab)
+                if tab and wl.is_section_visible("terminal"):
+                    tab.set_view_mode("split", user_initiated=True)
+                wl.set_section_visible("code_viewer", True)
+                self._sync_code_viewer_header()
+            else:
+                wl.set_section_visible("code_viewer", False)
+                if tab and wl.is_section_visible("terminal"):
+                    tab.set_view_mode("terminal", user_initiated=True)
+            return
+
+        if section_id == "terminal":
+            wl.set_section_visible("terminal", visible)
+            if visible and tab:
+                mode = "split" if wl.is_section_visible("code_viewer") else "terminal"
+                tab.set_view_mode(mode, user_initiated=True)
+                wl.set_section_visible("terminal", True)
+                wl.set_section_visible("code_viewer", mode == "split")
 
     def _on_settings_btn_clicked(self, _=None):
         try:

@@ -2087,6 +2087,219 @@ class TestWorkspaceLayout(unittest.TestCase):
                 self.assertEqual(eng.active_conversation_id, full_id)
                 self.assertEqual(eng.cwd, tmp_b)
 
+    def test_workspace_2d_layouts_top_bottom_and_drag(self):
+        """Tests 2D top/bottom/left/right dragging, full-width vs single-width arrangements, and paned collapsing."""
+        try:
+            import gi
+            gi.require_version("Gtk", "4.0")
+            from gi.repository import Gtk
+        except (ImportError, ModuleNotFoundError):
+            self.skipTest("PyGObject (gi) not installed")
+
+        import copy
+        from core.settings import settings_manager
+        from ui.workspace_layout import WorkspaceLayoutManager, detect_preset_id, flatten_tree_leaves
+
+        orig_ws = copy.deepcopy(settings_manager.get_workspace_layout())
+        try:
+            mgr = WorkspaceLayoutManager()
+            p1 = mgr.register_section("explorer", "File Explorer", "folder-symbolic", Gtk.Box())
+            p2 = mgr.register_section("terminal", "Terminal", "utilities-terminal-symbolic", Gtk.Box())
+            p3 = mgr.register_section("code_viewer", "File View", "text-x-generic-symbolic", Gtk.Box())
+
+            # 1. Start in 3-column horizontal mode
+            mgr.apply_preset("columns", ["explorer", "terminal", "code_viewer"])
+            self.assertEqual(mgr.get_current_preset_id(), "columns")
+            self.assertEqual(mgr.paned_outer.get_orientation(), Gtk.Orientation.HORIZONTAL)
+            self.assertEqual(mgr.paned_inner.get_orientation(), Gtk.Orientation.HORIZONTAL)
+
+            # 2. Drag File View onto bottom of Terminal -> Left full + Right stacked (bottom single width)
+            moved = mgr.drop_section("code_viewer", "terminal", "bottom")
+            self.assertTrue(moved)
+            self.assertEqual(mgr.get_current_preset_id(), "left_full_right_stack")
+            self.assertEqual(mgr.order, ["explorer", "terminal", "code_viewer"])
+            self.assertEqual(mgr.paned_outer.get_orientation(), Gtk.Orientation.HORIZONTAL)
+            self.assertEqual(mgr.paned_outer.get_start_child(), p1)
+            self.assertEqual(mgr.paned_outer.get_end_child(), mgr.paned_inner)
+            self.assertEqual(mgr.paned_inner.get_orientation(), Gtk.Orientation.VERTICAL)
+            self.assertEqual(mgr.paned_inner.get_start_child(), p2)
+            self.assertEqual(mgr.paned_inner.get_end_child(), p3)
+
+            # 3. Drag File View to outer root bottom -> 2 Top side-by-side + 1 Bottom full width
+            moved = mgr.drop_section("code_viewer", "code_viewer", "root_bottom")
+            self.assertTrue(moved)
+            self.assertEqual(mgr.get_current_preset_id(), "top_two_bottom_one")
+            self.assertEqual(mgr.paned_outer.get_orientation(), Gtk.Orientation.VERTICAL)
+            self.assertEqual(mgr.paned_outer.get_start_child(), mgr.paned_inner)
+            self.assertEqual(mgr.paned_outer.get_end_child(), p3)
+            self.assertEqual(mgr.paned_inner.get_orientation(), Gtk.Orientation.HORIZONTAL)
+            self.assertEqual(mgr.paned_inner.get_start_child(), p1)
+            self.assertEqual(mgr.paned_inner.get_end_child(), p2)
+
+            # 4. Visibility collapsing when paned_inner is start_child
+            mgr.set_section_visible("terminal", False)
+            self.assertTrue(mgr.paned_inner.get_visible())
+            self.assertTrue(mgr.paned_outer.get_visible())
+            mgr.set_section_visible("explorer", False)
+            self.assertFalse(mgr.paned_inner.get_visible())
+            self.assertTrue(mgr.paned_outer.get_visible())
+            mgr.set_section_visible("explorer", True)
+            mgr.set_section_visible("terminal", True)
+            self.assertTrue(mgr.paned_inner.get_visible())
+
+            # 5. Other 2D presets: 1 Top + 2 Bottom, Left Stacked + Right Full, 3 Rows
+            mgr.apply_preset("top_one_bottom_two", ["terminal", "explorer", "code_viewer"])
+            self.assertEqual(mgr.get_current_preset_id(), "top_one_bottom_two")
+            self.assertEqual(mgr.paned_outer.get_orientation(), Gtk.Orientation.VERTICAL)
+            self.assertEqual(mgr.paned_outer.get_start_child(), p2)
+            self.assertEqual(mgr.paned_inner.get_orientation(), Gtk.Orientation.HORIZONTAL)
+            self.assertEqual(mgr.paned_inner.get_start_child(), p1)
+            self.assertEqual(mgr.paned_inner.get_end_child(), p3)
+
+            mgr.apply_preset("left_stack_right_full", ["explorer", "code_viewer", "terminal"])
+            self.assertEqual(mgr.get_current_preset_id(), "left_stack_right_full")
+            self.assertEqual(mgr.paned_outer.get_orientation(), Gtk.Orientation.HORIZONTAL)
+            self.assertEqual(mgr.paned_outer.get_start_child(), mgr.paned_inner)
+            self.assertEqual(mgr.paned_outer.get_end_child(), p2)
+            self.assertEqual(mgr.paned_inner.get_orientation(), Gtk.Orientation.VERTICAL)
+
+            mgr.apply_preset("rows", ["explorer", "terminal", "code_viewer"])
+            self.assertEqual(mgr.get_current_preset_id(), "rows")
+            self.assertEqual(mgr.paned_outer.get_orientation(), Gtk.Orientation.VERTICAL)
+            self.assertEqual(mgr.paned_inner.get_orientation(), Gtk.Orientation.VERTICAL)
+            self.assertEqual(flatten_tree_leaves(mgr.layout_tree), ["explorer", "terminal", "code_viewer"])
+
+            # 6. Drag Terminal onto Top of Explorer + 2D drop zone classifier on realized window
+            moved = mgr.drop_section("terminal", "explorer", "top")
+            self.assertTrue(moved)
+            self.assertEqual(mgr.order[0], "terminal")
+            self.assertEqual(detect_preset_id(mgr.layout_tree), mgr.get_current_preset_id())
+
+            from gi.repository import GLib
+            mgr.apply_preset("columns", ["explorer", "terminal", "code_viewer"])
+            win = Gtk.Window()
+            win.set_default_size(1000, 700)
+            win.set_child(mgr.widget)
+            win.present()
+            try:
+                def _pump(ms: int = 35):
+                    loop = GLib.MainLoop()
+                    GLib.timeout_add(ms, lambda: (loop.quit(), False)[1])
+                    loop.run()
+
+                for _ in range(15):
+                    _pump(25)
+                    if p2.get_width() > 50 and p2.get_height() > 100:
+                        break
+
+                pw = max(1.0, float(p2.get_width()))
+                ph = max(1.0, float(p2.get_height()))
+                # Interior edges away from outer window frame trigger interior 2D splits
+                pos_top, hint_top, _ = mgr.classify_drop(p2, pw * 0.5, min(70.0, ph * 0.25), src_id="code_viewer")
+                self.assertEqual(pos_top, "top")
+                self.assertIn("Top of", hint_top)
+                pos_right, _, _ = mgr.classify_drop(p2, pw * 0.9, ph * 0.5, src_id="code_viewer")
+                self.assertEqual(pos_right, "right")
+                # Outer window bottom edge triggers full-width root_bottom
+                pos_root_bot, hint_root_bot, _ = mgr.classify_drop(p2, pw * 0.5, ph - 6.0, src_id="code_viewer")
+                self.assertEqual(pos_root_bot, "root_bottom")
+                self.assertIn("Full Width", hint_root_bot)
+            finally:
+                win.destroy()
+        finally:
+            settings_manager.save_workspace_layout(
+                orig_ws.get("section_order", ["explorer", "terminal", "code_viewer"]),
+                orig_ws.get("paned_pos_0", 260),
+                orig_ws.get("paned_pos_1", 600),
+                layout_tree=orig_ws.get("layout_tree"),
+                ratio_0=orig_ws.get("paned_ratio_0", 0.24),
+                ratio_1=orig_ws.get("paned_ratio_1", 0.55),
+            )
+
+    def test_workspace_layout_popover_and_settings_dialog_2d(self):
+        """Tests create_workspace_layout_popover callbacks, SettingsDialog 2D shape saving, and window helpers."""
+        try:
+            import gi
+            gi.require_version("Gtk", "4.0")
+            gi.require_version("Adw", "1")
+            from gi.repository import Adw, Gtk
+            Adw.init()
+        except (ImportError, ModuleNotFoundError):
+            self.skipTest("PyGObject / Adwaita not installed in venv")
+
+        import copy
+        from types import SimpleNamespace
+        from core.settings import settings_manager
+        from ui.dialogs import SettingsDialog
+        from ui.popovers import create_workspace_layout_popover
+        from ui.workspace_layout import WorkspaceLayoutManager, detect_preset_id
+        import gnome_assistant
+
+        orig_ws = copy.deepcopy(settings_manager.get_workspace_layout())
+        try:
+            anchor = Gtk.Button()
+            applied = []
+            toggled = []
+            pop = create_workspace_layout_popover(
+                parent_btn=anchor,
+                current_preset="columns",
+                current_order=["explorer", "terminal", "code_viewer"],
+                visible_sections={"explorer": True, "terminal": True, "code_viewer": True},
+                on_apply_preset=lambda pid, ord_list, show_all: applied.append((pid, ord_list, show_all)),
+                on_toggle_section=lambda sid, vis: toggled.append((sid, vis)),
+            )
+            self.assertIsInstance(pop, Gtk.Popover)
+
+            # Activate 2 Top + 1 Bottom preset row inside the popover
+            def _find_rows(widget):
+                out = []
+                if isinstance(widget, Adw.ActionRow):
+                    out.append(widget)
+                child = widget.get_first_child() if hasattr(widget, "get_first_child") else None
+                while child is not None:
+                    out.extend(_find_rows(child))
+                    child = child.get_next_sibling()
+                return out
+
+            rows = _find_rows(pop.get_child())
+            target_row = next(r for r in rows if "2 Top + 1 Bottom" in r.get_title())
+            target_row.emit("activated")
+            self.assertEqual(len(applied), 1)
+            self.assertEqual(applied[0][0], "top_two_bottom_one")
+            self.assertTrue(applied[0][2])
+            if pop.get_parent() is not None:
+                pop.unparent()
+
+            # Test SettingsDialog 2D shape + slot order callback
+            cb_orders = []
+            dlg = SettingsDialog(on_reset_layout_cb=lambda o: cb_orders.append(list(o)))
+            self.assertTrue(hasattr(dlg, "ws_shape_combo"))
+            self.assertTrue(hasattr(dlg, "ws_order_combo"))
+            # Select top_two_bottom_one (index 1 in LAYOUT_PRESETS)
+            dlg.ws_shape_combo.set_selected(1)
+            saved_ws = settings_manager.get_workspace_layout()
+            self.assertEqual(detect_preset_id(saved_ws.get("layout_tree")), "top_two_bottom_one")
+            self.assertEqual(len(cb_orders), 1)
+
+            # Verify SystemAssistantWindow._on_workspace_layout_changed syncs layout_tree from settings
+            mgr = WorkspaceLayoutManager()
+            mgr.register_section("explorer", "File Explorer", "folder-symbolic", Gtk.Box())
+            mgr.register_section("terminal", "Terminal", "utilities-terminal-symbolic", Gtk.Box())
+            mgr.register_section("code_viewer", "File View", "text-x-generic-symbolic", Gtk.Box())
+            dummy_win = SimpleNamespace(workspace_layout=mgr)
+            gnome_assistant.SystemAssistantWindow._on_workspace_layout_changed(dummy_win, cb_orders[0])
+            self.assertEqual(mgr.get_current_preset_id(), "top_two_bottom_one")
+            self.assertEqual(mgr.paned_outer.get_orientation(), Gtk.Orientation.VERTICAL)
+        finally:
+            settings_manager.save_workspace_layout(
+                orig_ws.get("section_order", ["explorer", "terminal", "code_viewer"]),
+                orig_ws.get("paned_pos_0", 260),
+                orig_ws.get("paned_pos_1", 600),
+                layout_tree=orig_ws.get("layout_tree"),
+                ratio_0=orig_ws.get("paned_ratio_0", 0.24),
+                ratio_1=orig_ws.get("paned_ratio_1", 0.55),
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -69,6 +69,20 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "section_order": ["explorer", "terminal", "code_viewer"],
         "paned_pos_0": 220,
         "paned_pos_1": 620,
+        "paned_ratio_0": 0.24,
+        "paned_ratio_1": 0.50,
+        "layout_tree": {
+            "type": "split",
+            "orientation": "h",
+            "children": [
+                "explorer",
+                {
+                    "type": "split",
+                    "orientation": "h",
+                    "children": ["terminal", "code_viewer"],
+                },
+            ],
+        },
     },
 }
 
@@ -298,12 +312,8 @@ class SettingsManager:
             return False
 
     def get_workspace_layout(self) -> Dict[str, Any]:
-        """Returns the workspace section ordering and paned divider positions."""
-        default_layout = {
-            "section_order": ["explorer", "terminal", "code_viewer"],
-            "paned_pos_0": 220,
-            "paned_pos_1": 620,
-        }
+        """Returns the workspace layout tree, section ordering, and paned positions."""
+        default_layout = json.loads(json.dumps(DEFAULT_SETTINGS["workspace_layout"]))
         res = dict(default_layout)
         cur = self._settings.get("workspace_layout", {})
         if isinstance(cur, dict):
@@ -315,8 +325,11 @@ class SettingsManager:
         section_order: List[str],
         pos_0: Optional[int] = None,
         pos_1: Optional[int] = None,
+        layout_tree: Optional[Dict[str, Any]] = None,
+        ratio_0: Optional[float] = None,
+        ratio_1: Optional[float] = None,
     ) -> bool:
-        """Persists the workspace section order and divider positions."""
+        """Persists the workspace section order, layout tree, and divider positions."""
         layout = self._settings.setdefault("workspace_layout", {})
         if section_order:
             layout["section_order"] = list(section_order)
@@ -324,6 +337,12 @@ class SettingsManager:
             layout["paned_pos_0"] = int(pos_0)
         if pos_1 is not None and pos_1 > 0:
             layout["paned_pos_1"] = int(pos_1)
+        if layout_tree is not None and isinstance(layout_tree, dict):
+            layout["layout_tree"] = layout_tree
+        if ratio_0 is not None and 0.05 <= float(ratio_0) <= 0.95:
+            layout["paned_ratio_0"] = round(float(ratio_0), 4)
+        if ratio_1 is not None and 0.05 <= float(ratio_1) <= 0.95:
+            layout["paned_ratio_1"] = round(float(ratio_1), 4)
         return self.save()
 
     def get_all(self) -> Dict[str, Any]:

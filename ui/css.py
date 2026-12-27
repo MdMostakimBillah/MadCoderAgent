@@ -3702,6 +3702,48 @@ button.pip-stop-btn:hover,
     border-right: 3px solid #5b9bd5;
     background-color: rgba(91, 155, 213, 0.05);
 }
+
+.drop-indicator-top {
+    border-top: 3px solid #5b9bd5;
+    background-color: rgba(91, 155, 213, 0.05);
+}
+
+.drop-indicator-bottom {
+    border-bottom: 3px solid #5b9bd5;
+    background-color: rgba(91, 155, 213, 0.05);
+}
+
+.drop-preview-overlay {
+    background-color: rgba(91, 155, 213, 0.14);
+    border: 2px dashed rgba(121, 183, 238, 0.85);
+    border-radius: 10px;
+}
+
+.drop-preview-pill {
+    background-color: rgba(20, 26, 36, 0.94);
+    color: #eaf3ff;
+    border: 1px solid rgba(121, 183, 238, 0.55);
+    border-radius: 999px;
+    padding: 4px 12px;
+    font-size: 11px;
+    font-weight: 700;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+}
+
+.workspace-layout-preset-btn {
+    padding: 6px 10px;
+    border-radius: 8px;
+}
+
+.workspace-layout-glyph {
+    font-family: monospace;
+    font-size: 10px;
+    color: #79b7ee;
+    background-color: rgba(91, 155, 213, 0.10);
+    border: 1px solid rgba(91, 155, 213, 0.25);
+    border-radius: 5px;
+    padding: 2px 6px;
+}
 """
 
 

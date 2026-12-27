@@ -1743,53 +1743,80 @@ class SettingsDialog(Adw.PreferencesDialog):
         action_group.add(action_row)
 
     def _build_workspace_page(self):
-        """Organized Workspace & Pane Layout preferences page."""
+        """Organized Workspace & 2D Pane Layout preferences page."""
+        from ui.workspace_layout import (
+            LAYOUT_PRESETS,
+            build_tree_from_preset,
+            detect_preset_id,
+            normalize_layout_tree,
+        )
+
         page = Adw.PreferencesPage()
         page.set_title("Workspace")
         page.set_icon_name("view-grid-symbolic")
         self.add(page)
 
         layout = settings_manager.get_workspace_layout()
-        order = layout.get("section_order", ["explorer", "terminal", "code_viewer"])
-        labels = {"explorer": "File Explorer", "terminal": "Terminal", "code_viewer": "Code Viewer"}
+        order = list(layout.get("section_order", ["explorer", "terminal", "code_viewer"]))
+        tree = normalize_layout_tree(layout.get("layout_tree"), fallback_order=order)
+        current_shape = detect_preset_id(tree)
+        labels = {"explorer": "File Explorer", "terminal": "Terminal", "code_viewer": "File View"}
 
         layout_group = Adw.PreferencesGroup(
-            title="Pane Layout &amp; Arrangement",
-            description="Configure the ordering of the 3-pane workspace sections.",
+            title="Pane Layout &amp; 2D Arrangement",
+            description="Arrange File Explorer, Terminal, and File View side by side, top/bottom, or 2+1 full/single width. You can also drag any pane header directly.",
         )
         page.add(layout_group)
 
+        shape_titles = {p["id"]: p["title"] for p in LAYOUT_PRESETS}
         self._layout_status_row = Adw.ActionRow(
-            title="Current Section Order",
-            subtitle=" → ".join(labels.get(k, k.title()) for k in order),
+            title="Active Arrangement",
+            subtitle=f"{shape_titles.get(current_shape, 'Columns')} · " + " → ".join(labels.get(k, k.title()) for k in order),
         )
         layout_group.add(self._layout_status_row)
 
-        presets = [
-            ("Standard (Explorer → Terminal → Code Viewer)", ["explorer", "terminal", "code_viewer"]),
-            ("Code Focus (Terminal → Code Viewer → Explorer)", ["terminal", "code_viewer", "explorer"]),
-            ("Inspector Left (Code Viewer → Terminal → Explorer)", ["code_viewer", "terminal", "explorer"]),
+        shape_row = Adw.ComboRow(
+            title="2D Split Shape",
+            subtitle="Side-by-side columns, top/bottom rows, or 2+1 full/single width",
+        )
+        shape_row.set_model(Gtk.StringList.new([f"{p['glyph']}  {p['title']}" for p in LAYOUT_PRESETS]))
+        shape_idx = next((i for i, p in enumerate(LAYOUT_PRESETS) if p["id"] == current_shape), 0)
+        shape_row.set_selected(shape_idx)
+        layout_group.add(shape_row)
+
+        order_presets = [
+            ("Explorer · Terminal · File View", ["explorer", "terminal", "code_viewer"]),
+            ("Explorer · File View · Terminal", ["explorer", "code_viewer", "terminal"]),
+            ("Terminal · File View · Explorer", ["terminal", "code_viewer", "explorer"]),
+            ("Terminal · Explorer · File View", ["terminal", "explorer", "code_viewer"]),
+            ("File View · Terminal · Explorer", ["code_viewer", "terminal", "explorer"]),
         ]
-        preset_row = Adw.ComboRow(title="Layout Preset")
-        preset_row.set_model(Gtk.StringList.new([p[0] for p in presets]))
-        cur_idx = 0
-        for idx, (_, p_order) in enumerate(presets):
-            if p_order == order:
-                cur_idx = idx
-                break
+        preset_row = Adw.ComboRow(
+            title="Pane Slot Assignment",
+            subtitle="Assigns which pane occupies slots A · B · C in the chosen shape",
+        )
+        preset_row.set_model(Gtk.StringList.new([p[0] for p in order_presets]))
+        cur_idx = next((idx for idx, (_, p_order) in enumerate(order_presets) if p_order == order), 0)
         preset_row.set_selected(cur_idx)
-
-        def _apply_preset(combo, _):
-            sel = combo.get_selected()
-            if 0 <= sel < len(presets):
-                new_order = presets[sel][1]
-                settings_manager.save_workspace_layout(new_order)
-                self._layout_status_row.set_subtitle(" → ".join(labels.get(k, k.title()) for k in new_order))
-                if self._on_reset_layout_cb:
-                    self._on_reset_layout_cb(new_order)
-
-        preset_row.connect("notify::selected", _apply_preset)
         layout_group.add(preset_row)
+
+        def _apply_combined(*_args):
+            s_idx = shape_row.get_selected()
+            o_idx = preset_row.get_selected()
+            shape_id = LAYOUT_PRESETS[s_idx]["id"] if 0 <= s_idx < len(LAYOUT_PRESETS) else "columns"
+            new_order = list(order_presets[o_idx][1]) if 0 <= o_idx < len(order_presets) else list(order)
+            new_tree = build_tree_from_preset(shape_id, new_order)
+            settings_manager.save_workspace_layout(new_order, layout_tree=new_tree)
+            self._layout_status_row.set_subtitle(
+                f"{shape_titles.get(shape_id, shape_id)} · " + " → ".join(labels.get(k, k.title()) for k in new_order)
+            )
+            if self._on_reset_layout_cb:
+                self._on_reset_layout_cb(new_order)
+
+        shape_row.connect("notify::selected", _apply_combined)
+        preset_row.connect("notify::selected", _apply_combined)
+        self.ws_shape_combo = shape_row
+        self.ws_order_combo = preset_row
 
     def _build_integrations_page(self):
         """Organized AI Models, Accounts & Integrations quick-hub page."""

@@ -58,7 +58,7 @@ class AgentCodeViewer(Gtk.Box):
         self.add_css_class("agent-code-viewer")
         self.set_hexpand(True)
         self.set_vexpand(True)
-        self.set_size_request(320, -1)
+        self.set_size_request(200, -1)
 
         # Internal dummy labels maintained for compatibility
         self.file_icon = Gtk.Image()

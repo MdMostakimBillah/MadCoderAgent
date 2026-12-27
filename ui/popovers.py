@@ -1114,3 +1114,148 @@ def create_hardware_popover(
     pop.refresh_data = refresh_data
     pop.active_section = lambda: state["section"]
     return pop
+
+
+def create_workspace_layout_popover(
+    parent_btn: Gtk.Widget,
+    current_preset: str,
+    current_order: List[str],
+    visible_sections: Dict[str, bool],
+    on_apply_preset: Callable[[str, Optional[List[str]], bool], None],
+    on_toggle_section: Optional[Callable[[str, bool], None]] = None,
+) -> Gtk.Popover:
+    """Builds a visual 2D workspace layout organization popover (side-by-side, top/bottom, 2+1 full/single width)."""
+    pop = Gtk.Popover()
+    pop.set_parent(parent_btn)
+    pop.set_position(Gtk.PositionType.BOTTOM)
+    pop.set_has_arrow(True)
+
+    scroll = Gtk.ScrolledWindow()
+    scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+    scroll.set_max_content_height(480)
+    scroll.set_propagate_natural_height(True)
+
+    root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+    root.set_margin_top(10)
+    root.set_margin_bottom(10)
+    root.set_margin_start(10)
+    root.set_margin_end(10)
+    root.set_size_request(355, -1)
+
+    hdr = Gtk.Label(label="Organize Workspace Panes")
+    hdr.add_css_class("heading")
+    hdr.set_halign(Gtk.Align.START)
+    root.append(hdr)
+
+    hint = Gtk.Label(
+        label="Pick a 2D layout below or drag any pane header to Top, Bottom, Left, Right, or outer edges."
+    )
+    hint.add_css_class("dim-label")
+    hint.set_wrap(True)
+    hint.set_xalign(0.0)
+    root.append(hint)
+
+    presets = [
+        (
+            "columns",
+            ["explorer", "terminal", "code_viewer"],
+            "Side-by-Side (3 Columns)",
+            "Explorer | Terminal | File View",
+            "[ E | T | C ]",
+        ),
+        (
+            "top_two_bottom_one",
+            ["explorer", "terminal", "code_viewer"],
+            "2 Top + 1 Bottom (Full Width · File View)",
+            "Explorer | Terminal on top · File View spans full width below",
+            "[E|T] / [ C ]",
+        ),
+        (
+            "top_two_bottom_one",
+            ["explorer", "code_viewer", "terminal"],
+            "2 Top + 1 Bottom (Full Width · Terminal)",
+            "Explorer | File View on top · Terminal spans full width below",
+            "[E|C] / [ T ]",
+        ),
+        (
+            "top_one_bottom_two",
+            ["terminal", "explorer", "code_viewer"],
+            "1 Top (Full Width) + 2 Bottom",
+            "Terminal spans full width on top · Explorer | File View below",
+            "[ T ] / [E|C]",
+        ),
+        (
+            "left_full_right_stack",
+            ["explorer", "terminal", "code_viewer"],
+            "Left Full + Right Stacked (Bottom Single Width)",
+            "Explorer full height left · Terminal over File View right",
+            "[E | T/C]",
+        ),
+        (
+            "left_stack_right_full",
+            ["explorer", "code_viewer", "terminal"],
+            "Left Stacked + Right Full (Bottom Single Width)",
+            "Explorer over File View left · Terminal full height right",
+            "[E/C | T]",
+        ),
+        (
+            "rows",
+            ["explorer", "terminal", "code_viewer"],
+            "Top-to-Bottom (3 Stacked Rows)",
+            "Explorer / Terminal / File View stacked vertically",
+            "[E]/[T]/[C]",
+        ),
+    ]
+
+    group = Adw.PreferencesGroup(title="Layout Arrangements")
+    for p_id, p_order, title, sub, glyph in presets:
+        row = Adw.ActionRow(title=html.escape(title), subtitle=html.escape(sub))
+        row.set_activatable(True)
+
+        glyph_lbl = Gtk.Label(label=glyph)
+        glyph_lbl.add_css_class("workspace-layout-glyph")
+        glyph_lbl.set_valign(Gtk.Align.CENTER)
+        row.add_prefix(glyph_lbl)
+
+        is_active = (p_id == current_preset and list(p_order) == list(current_order))
+        if is_active:
+            chk = Gtk.Image.new_from_icon_name("emblem-ok-symbolic")
+            chk.add_css_class("accent")
+            row.add_suffix(chk)
+
+        def _make_handler(pid=p_id, ord_list=list(p_order)):
+            def _on_act(_):
+                pop.popdown()
+                on_apply_preset(pid, ord_list, True)
+            return _on_act
+
+        row.connect("activated", _make_handler())
+        group.add(row)
+
+    root.append(group)
+
+    if on_toggle_section:
+        vis_group = Adw.PreferencesGroup(title="Visible Panes")
+        names = [
+            ("explorer", "File Explorer", "folder-symbolic"),
+            ("terminal", "Terminal", "utilities-terminal-symbolic"),
+            ("code_viewer", "File View", "text-x-generic-symbolic"),
+        ]
+        for sid, label, icon_name in names:
+            s_row = Adw.SwitchRow(title=label)
+            ico = Gtk.Image.new_from_icon_name(icon_name)
+            ico.set_pixel_size(16)
+            s_row.add_prefix(ico)
+            s_row.set_active(bool(visible_sections.get(sid, False)))
+
+            def _on_sw(sw, _pspec, sec_id=sid):
+                on_toggle_section(sec_id, bool(sw.get_active()))
+
+            s_row.connect("notify::active", _on_sw)
+            vis_group.add(s_row)
+        root.append(vis_group)
+
+    scroll.set_child(root)
+    pop.set_child(scroll)
+    pop.connect("closed", lambda p: GLib.idle_add(lambda: (p.unparent() if p.get_parent() else None, False)[1]))
+    return pop

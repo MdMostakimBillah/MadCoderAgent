@@ -162,7 +162,7 @@ Works **standalone with any API key** (or **100% free without a key** via Pollin
 
 ### 🖥️ 3. Native GNOME GTK4 / Libadwaita Workspace (`gnome_assistant.py`)
 Designed to feel native on modern Linux desktops:
-- **Reorderable 3-Pane Workspace (`ui/workspace_layout.py`):** Drag-and-drop pane headers to arrange **File Explorer**, **Terminal Playground**, and **Code Viewer** in any order with persisted splitter positions.
+- **Flexible 2D 3-Pane Workspace (`ui/workspace_layout.py`):** Drag any pane header to **Top, Bottom, Left, Right, or outer edges** (or pick 1-click presets from **Menu → Workspace Layout** / pane header grid icons) to arrange **File Explorer**, **Terminal Playground**, and **Code Viewer** side-by-side, top-to-bottom rows, 2 top side-by-side + 1 full-width bottom, 1 full-width top + 2 bottom, or full-height + single-width stacked with persisted splitter ratios.
 - **Live Terminal Playground (`ui/terminal_renderer.py`):**
   - Streams live **Agent Thinking** blocks, syntax-highlighted **Code Writes & Line-Accurate Diffs**, shell outputs, and Markdown-formatted final replies.
   - Supports command history (`Up`/`Down`), interactive `stdin` prompts, multi-session browser-style tabs, and session resumption (`/resume`).

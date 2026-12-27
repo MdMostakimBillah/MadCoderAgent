@@ -12,7 +12,12 @@ try:
     from ui.code_viewer import AgentCodeViewer
     from ui.explorer import VSCodeExplorerView
     from ui.terminal_renderer import TerminalRenderer
-    from ui.popovers import create_mode_popover, create_voice_popover, create_account_popover
+    from ui.popovers import (
+        create_mode_popover,
+        create_voice_popover,
+        create_account_popover,
+        create_workspace_layout_popover,
+    )
     from ui.task_banner import TelegramTaskBanner
     from ui.input_dock import InputDock
     from ui.sidebar import AssistantSidebar
@@ -31,6 +36,7 @@ except (ImportError, ModuleNotFoundError):
     create_mode_popover = None
     create_voice_popover = None
     create_account_popover = None
+    create_workspace_layout_popover = None
     TelegramTaskBanner = None
     InputDock = None
     AssistantSidebar = None
@@ -50,6 +56,7 @@ __all__ = [
     "create_mode_popover",
     "create_voice_popover",
     "create_account_popover",
+    "create_workspace_layout_popover",
     "TelegramTaskBanner",
     "InputDock",
     "AssistantSidebar",
