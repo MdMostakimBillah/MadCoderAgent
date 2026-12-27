@@ -503,6 +503,9 @@ class InstructionEngine:
         if raw in ["/settings", "/config"] or lower in ["settings", "config"]:
             return "Antigravity Settings", "__SETTINGS__", None
 
+        if raw in ["/update", "/upgrade"] or lower in ["check for updates", "check updates", "update app", "update software", "self update"]:
+            return "Check & Install GitHub Updates", "__UPDATE__", None
+
         # Font customization (/font [path_or_family] [size])
         if raw == "/font" or lower in ["/fonts", "change font", "font settings"]:
             return "Typography & Font Settings", "__FONT__", None

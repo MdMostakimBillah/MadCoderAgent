@@ -21,6 +21,7 @@
 ## 📑 Table of Contents
 
 - [📥 Download & Install](#-download--install)
+- [🔄 Automatic Live GitHub Updates](#-automatic-live-github-updates)
 - [✨ Software Features](#-software-features)
 - [🚀 Launching & Connecting AI Providers](#-launching--connecting-ai-providers)
 - [⌨️ Slash & Bot Command Reference](#️-slash--bot-command-reference)
@@ -126,6 +127,17 @@ What `./install.sh` automatically sets up for you:
 
 ---
 
+## 🔄 Automatic Live GitHub Updates
+
+Once downloaded (via `git clone` **or** GitHub ZIP), users **never need to manually re-download** when new updates are pushed to GitHub:
+
+- **Auto-Sync on Launch:** Running `./run_assistant.sh`, `bot.py`, or `run_voice_server.py` checks GitHub automatically on startup and pulls any new updates cleanly before booting.
+- **Background Live Sync:** Both the Desktop GUI and the Telegram Bot daemon watch upstream `main` in the background, notify/restart cleanly when new changes arrive, and automatically reinstall `requirements.txt` if dependencies changed.
+- **Works for Both Git & ZIP Installs:** Uses fast-forward `git` sync when `.git/` is present and verified tarball updates when downloaded as a ZIP—strictly preserving your local `.env`, API keys, `.agent_*.json` state, certificates, logs, and `.venv/`.
+- **Manual Trigger Anytime:** Run `/update` inside the Desktop terminal or Telegram bot, click **Menu → Check for Updates**, or run `./update.sh`. *(Set `AUTO_UPDATE=0` in `.env` to opt out.)*
+
+---
+
 ## ✨ Software Features
 
 ### 📊 1. Live Model Limit & Quota Fetcher (`core/model_limits.py`)
@@ -220,6 +232,7 @@ Control your Linux workstation securely from anywhere:
 | `/browser [inspect] <url>` | Open or inspect URL in Helium CDP |
 | `/call` / `/voice` | Start/open the live voice call gateway |
 | `/font` / `/settings` | Open Typography & Font Fetcher / Preferences dialog |
+| `/update` | Check & install latest updates directly from GitHub |
 | `/resume [id]` | Resume a previous conversation session |
 | `/status` / `/credits` | Show active session diagnostics or account credits |
 | `/clear` / `/help` / `/about` | Clear terminal, show command guide, or display welcome banner |
@@ -236,6 +249,7 @@ Control your Linux workstation securely from anywhere:
 | `/login` | Check Antigravity auth status or get API setup guidance |
 | `/call` / `/voice` / `/voiceserver [start\|stop\|status]` | Launch and open the two-way live voice call Mini App |
 | `/browser <action>` | Control visible desktop Playwright browser |
+| `/update` | Pull latest updates from GitHub & restart bot |
 | `/status` / `/cwd` / `/logo` | System health metrics, active CWD, and software logo |
 
 ---
@@ -311,7 +325,8 @@ MadCoderAgent/
 │   ├── runner.py            # Antigravity CLI runner & transcript stream parser
 │   ├── settings.py          # Persistent preferences, typography & font fetcher
 │   ├── tasks.py             # Atomic FIFO Telegram/Desktop task queue
-│   └── telegram_service.py  # Telegram Bot API poller & message/photo sender
+│   ├── telegram_service.py  # Telegram Bot API poller & message/photo sender
+│   └── updater.py           # Automatic GitHub sync & self-updater (Git + ZIP)
 ├── ui/
 │   ├── clipboard_attach.py  # Clipboard screenshot/file paste & drag-and-drop
 │   ├── code_viewer.py       # GtkSourceView 5 live syntax-highlighted file viewer
@@ -347,7 +362,8 @@ MadCoderAgent/
 ├── desktop_executor.py      # Async desktop action plan executor
 ├── atspi_bridge.py          # AT-SPI2 semantic UI accessibility bridge
 ├── install.sh               # Portable first-time setup & desktop launcher installer
-├── run_assistant.sh         # Desktop GUI launcher
+├── run_assistant.sh         # Desktop GUI launcher (auto-syncs updates on launch)
+├── update.sh                # Standalone GitHub update CLI helper
 ├── install_service.sh       # Systemd service installer
 ├── setup_desktop_control.sh # One-time uinput & dotool setup script
 ├── remote-agent.service     # Systemd unit template
@@ -371,5 +387,6 @@ Run the automated test suite using your virtual environment (which includes both
   test_model_limits \
   test_multi_session_and_recovery \
   test_modular_core_ui \
-  test_voice_system -v
+  test_voice_system \
+  test_updater -v
 ```

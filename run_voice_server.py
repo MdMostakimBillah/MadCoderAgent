@@ -21,6 +21,17 @@ import voice_orchestrator
 from voice_call_server import app
 
 def main():
+    if "unittest" not in sys.modules and os.getenv("MADCODER_UPDATED_REEXEC") != "1":
+        try:
+            from core.updater import updater
+            res = updater.check_and_apply_update(quick=True, sync_deps=True, force=False)
+            if res.get("updated"):
+                print(f"🔄 [UPDATER] {res.get('message', 'Updated from GitHub.')} Restarting voice server...")
+                os.environ["MADCODER_UPDATED_REEXEC"] = "1"
+                os.execv(sys.executable, [sys.executable, *sys.argv])
+        except Exception:
+            pass
+
     port = int(os.getenv("VOICE_CALL_PORT", "8765"))
     host = os.getenv("VOICE_CALL_HOST", "0.0.0.0")
 

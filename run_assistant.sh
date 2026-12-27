@@ -17,4 +17,16 @@ if [ -x "$BASE_DIR/.venv/bin/python3" ] && \
     PYTHON_BIN="$BASE_DIR/.venv/bin/python3"
 fi
 
+# Automatically sync latest updates from GitHub on launch (fast & non-fatal if offline)
+if [ "${MADCODER_UPDATED_REEXEC:-0}" != "1" ] && [ "${AUTO_UPDATE:-1}" != "0" ]; then
+    set +e
+    "$PYTHON_BIN" -m core.updater --sync-quick
+    UPD_RC=$?
+    set -e
+    if [ "$UPD_RC" -eq 42 ]; then
+        export MADCODER_UPDATED_REEXEC=1
+        exec "$0" "$@"
+    fi
+fi
+
 exec "$PYTHON_BIN" "$BASE_DIR/gnome_assistant.py" "$@"

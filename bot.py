@@ -83,6 +83,7 @@ from core.runner import build_agy_args
 from core.custom_models import custom_models_manager, SUPPORTED_PROVIDERS
 from core.model_limits import model_limit_fetcher
 from core.accounts import AntigravityAccountManager
+from core.updater import updater, auto_update_enabled
 from core.tasks import (
     task_manager,
     record_task_for_desktop as core_record_task_for_desktop,
@@ -739,6 +740,7 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "• /login - Check or initiate Antigravity sign-in\n"
         "• /addapi - Connect any AI API key (OpenRouter, Groq, OpenAI, etc.)\n"
         "• /browser - Visual desktop browser automation\n"
+        "• /update - Pull latest updates from GitHub & restart bot\n"
         "• /cwd - Current working directory path\n"
         "• /help - Display this manual"
     )
@@ -1538,8 +1540,53 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 # ---------------------------------------------------------------------------
 # Application Startup & Entrypoint
 # ---------------------------------------------------------------------------
+async def cmd_update(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Handle /update command: Pull latest updates from GitHub and restart bot."""
+    if not is_authorized(update.effective_user.id if update.effective_user else 0):
+        await reject_unauthorized(update)
+        return
+
+    wait_msg = await update.message.reply_text("🔄 Checking GitHub for latest updates...")
+    res = await asyncio.to_thread(updater.check_and_apply_update, False, True, True)
+    msg = html.escape(res.get("message", "Update check completed."))
+
+    if res.get("updated"):
+        text = f"✅ <b>Updated from GitHub!</b>\n<code>{msg}</code>\n\n♻️ Restarting bot to load new changes..."
+        try:
+            await wait_msg.edit_text(text, parse_mode=ParseMode.HTML)
+        except Exception:
+            await update.message.reply_text(text, parse_mode=ParseMode.HTML)
+        state._restart_after_stop = True
+        try:
+            context.application.stop_running()
+        except Exception:
+            pass
+    elif res.get("ok"):
+        text = f"✓ <b>Already up to date</b>\n<code>{msg}</code>"
+        try:
+            await wait_msg.edit_text(text, parse_mode=ParseMode.HTML)
+        except Exception:
+            await update.message.reply_text(text, parse_mode=ParseMode.HTML)
+    else:
+        text = f"⚠️ <b>Update check issue</b>\n<code>{msg}</code>"
+        try:
+            await wait_msg.edit_text(text, parse_mode=ParseMode.HTML)
+        except Exception:
+            await update.message.reply_text(text, parse_mode=ParseMode.HTML)
+
+
 def main() -> None:
     """Validate environment and start the Telegram bot polling loop."""
+    if "unittest" not in sys.modules and os.getenv("MADCODER_UPDATED_REEXEC") != "1":
+        try:
+            upd_res = updater.check_and_apply_update(quick=True, sync_deps=True, force=False)
+            if upd_res.get("updated"):
+                print(f"🔄 [UPDATER] {upd_res.get('message', 'Updated from GitHub.')} Restarting bot...")
+                os.environ["MADCODER_UPDATED_REEXEC"] = "1"
+                os.execv(sys.executable, [sys.executable, *sys.argv])
+        except Exception:
+            pass
+
     try:
         from banner import main as print_banner
         print_banner()
@@ -1566,6 +1613,7 @@ def main() -> None:
     print(f"📂 Initial Working Directory: {state.cwd}")
     print(f"⏱️ Command Timeout: {COMMAND_TIMEOUT} seconds")
 
+    state._restart_after_stop = False
     application = ApplicationBuilder().token(TELEGRAM_BOT_TOKEN).build()
 
     # Register command handlers
@@ -1584,6 +1632,7 @@ def main() -> None:
     application.add_handler(CommandHandler("addmodel", cmd_addmodel))
     application.add_handler(CommandHandler("delmodel", cmd_delmodel))
     application.add_handler(CommandHandler("browser", cmd_browser))
+    application.add_handler(CommandHandler("update", cmd_update))
     application.add_handler(CommandHandler("cwd", cmd_pwd))
     application.add_handler(CommandHandler("call", cmd_call))
     application.add_handler(CommandHandler("voice", cmd_call))
@@ -1597,8 +1646,38 @@ def main() -> None:
         MessageHandler(filters.TEXT & (~filters.COMMAND), handle_message)
     )
 
+    # Background auto-update watcher: applies upstream pushes cleanly while idle
+    import threading
+    stop_watcher = threading.Event()
+
+    def _auto_update_watcher() -> None:
+        while not stop_watcher.wait(timeout=1200):
+            if not auto_update_enabled(ENV_PATH):
+                continue
+            try:
+                if state.lock.locked():
+                    continue
+                res = updater.check_and_apply_update(quick=True, sync_deps=True, force=False)
+                if res.get("updated"):
+                    logger.info(f"[UPDATER] {res.get('message', 'Updated from GitHub.')} Restarting bot...")
+                    state._restart_after_stop = True
+                    application.stop_running()
+                    break
+            except Exception:
+                pass
+
+    if "unittest" not in sys.modules:
+        threading.Thread(target=_auto_update_watcher, daemon=True, name="BotAutoUpdater").start()
+
     print("🚀 Bot is polling for Telegram updates...")
-    application.run_polling(drop_pending_updates=True)
+    try:
+        application.run_polling(drop_pending_updates=True)
+    finally:
+        stop_watcher.set()
+
+    if getattr(state, "_restart_after_stop", False):
+        os.environ["MADCODER_UPDATED_REEXEC"] = "1"
+        os.execv(sys.executable, [sys.executable, *sys.argv])
 
 
 if __name__ == "__main__":

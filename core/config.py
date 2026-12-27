@@ -447,6 +447,14 @@ SLASH_COMMANDS: List[Dict] = [
         "cat_title": "SESSION & ENVIRONMENT",
     },
     {
+        "cmd": "/update",
+        "title": "/update — Check & Install GitHub Updates",
+        "desc": "Pull latest features and fixes from GitHub without manual re-download",
+        "icon": "software-update-available-symbolic",
+        "cat": "session",
+        "cat_title": "SESSION & ENVIRONMENT",
+    },
+    {
         "cmd": "/font",
         "title": "/font — Terminal Font & Downloaded Font Link",
         "desc": "Change terminal font family, size, or link a downloaded font file path",

@@ -104,6 +104,7 @@ from core.runner import (
 
 from core.custom_models import custom_models_manager
 from core.model_limits import model_limit_fetcher
+from core.updater import updater, auto_update_enabled
 from ui.css import CUSTOM_CSS, load_custom_css
 from ui.session_tab import SessionTab
 from ui.dialogs import AccountManagerDialog, ModelSelectorDialog, AddCustomModelDialog, TelegramConfigDialog, SettingsDialog
@@ -145,6 +146,7 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
         self._running: bool = True
         self._network_offline: bool = False
         self._is_executing_task: bool = False
+        self._pending_restart_update: Optional[Dict[str, Any]] = None
 
         self.connect("close-request", self._on_window_close_request)
 
@@ -171,6 +173,7 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
         self._start_metrics_poller()
         self._start_telegram_task_poller()
         self._start_telegram_api_worker()
+        self._start_update_poller()
 
         # Check and resume interrupted task if crashed or power was lost
         GLib.idle_add(self._check_and_resume_crashed_instruction)
@@ -442,6 +445,14 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
         _menu_row(self.settings_btn, "emblem-system-symbolic", "Settings")
         menu_box.append(self.settings_btn)
 
+        self.update_btn = Gtk.Button()
+        self.update_btn.add_css_class("flat")
+        self.update_btn.add_css_class("menu-row-btn")
+        self.update_btn.set_tooltip_text("Check & install latest GitHub updates (/update)")
+        self.update_btn.connect("clicked", _menu_action(self._on_check_updates_clicked))
+        self._update_menu_lbl_box = _menu_row(self.update_btn, "software-update-available-symbolic", "Check for Updates")
+        menu_box.append(self.update_btn)
+
         menu_pop.set_child(menu_box)
 
         # The single top-panel dropdown button (only icon left in the header).
@@ -495,6 +506,15 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
         self.account_btn.set_child(acct_row)
         self.account_btn.connect("clicked", lambda _: self._on_account_btn_clicked())
         self.header.pack_end(self.account_btn)
+
+        # Hidden until a background GitHub update has been downloaded and awaits restart
+        self.update_ready_btn = Gtk.Button(label="↻ Update Ready")
+        self.update_ready_btn.add_css_class("suggested-action")
+        self.update_ready_btn.set_valign(Gtk.Align.CENTER)
+        self.update_ready_btn.set_tooltip_text("Latest update downloaded from GitHub — click to restart & apply")
+        self.update_ready_btn.set_visible(False)
+        self.update_ready_btn.connect("clicked", lambda _: self._restart_application())
+        self.header.pack_end(self.update_ready_btn)
 
         # Ensure Adw.HeaderBar windowcontrols (minimize/close) vertically center
         # at the exact same height and baseline as account_btn and menu_btn.
@@ -1193,6 +1213,9 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
             return
         elif target_cmd == "__SETTINGS__":
             self._on_settings_btn_clicked()
+            return
+        elif target_cmd == "__UPDATE__":
+            self._handle_update_command(target_tab, from_telegram=from_telegram)
             return
         elif target_cmd and target_cmd.startswith("__FONT__"):
             arg = target_cmd[len("__FONT__"):].strip()
@@ -2624,6 +2647,112 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
             dlg.present(self)
         except Exception as e:
             print(f"Error presenting SettingsDialog: {e}")
+
+    def _on_check_updates_clicked(self):
+        if self._pending_restart_update:
+            self._restart_application()
+            return
+        tab = self._active_tab
+        if tab:
+            self._handle_update_command(tab, from_telegram=False)
+
+    def _handle_update_command(self, tab: SessionTab, from_telegram: bool = False) -> None:
+        """Checks GitHub for updates, applies them cleanly, and restarts when idle."""
+        TerminalRenderer.insert_text(
+            tab.term_buffer, tab.term_view,
+            "🔄 Checking GitHub for latest MadCoderAgent updates...\n", "system"
+        )
+
+        def _worker():
+            res = updater.check_and_apply_update(quick=False, sync_deps=True, force=True)
+
+            def _apply():
+                msg = res.get("message", "Update check completed.")
+                if res.get("updated"):
+                    self._pending_restart_update = res
+                    TerminalRenderer.insert_text(
+                        tab.term_buffer, tab.term_view,
+                        f"✓ {msg}\n♻️ Restarting MadCoder Agent to apply update...\n\n", "status_ok"
+                    )
+                    self._sync_immediate_reply(from_telegram, f"Updated from GitHub: {msg}")
+                    if not tab.is_busy and not self._is_executing_task:
+                        GLib.timeout_add(450, lambda: (self._restart_application(), False)[1])
+                    else:
+                        self._show_update_ready_ui(res)
+                elif res.get("ok"):
+                    TerminalRenderer.insert_text(
+                        tab.term_buffer, tab.term_view, f"✓ {msg}\n\n", "status_ok"
+                    )
+                    self._sync_immediate_reply(from_telegram, msg)
+                else:
+                    TerminalRenderer.insert_text(
+                        tab.term_buffer, tab.term_view, f"⚠ {msg}\n\n", "status_err"
+                    )
+                    self._sync_immediate_reply(from_telegram, msg)
+                return False
+
+            GLib.idle_add(_apply)
+
+        threading.Thread(target=_worker, daemon=True, name="ManualUpdater").start()
+
+    def _show_update_ready_ui(self, res: Dict[str, Any]) -> None:
+        self._pending_restart_update = res
+        if hasattr(self, "update_ready_btn") and self.update_ready_btn:
+            self.update_ready_btn.set_visible(True)
+        if hasattr(self, "update_btn") and self.update_btn:
+            row = self.update_btn.get_child()
+            if row:
+                child = row.get_first_child()
+                while child is not None:
+                    if isinstance(child, Gtk.Label):
+                        child.set_text("Restart to Apply Update")
+                        break
+                    child = child.get_next_sibling()
+
+    def _restart_application(self) -> None:
+        """Saves session state and re-execs the desktop app with newly updated code."""
+        self._on_window_close_request(None)
+        os.environ["MADCODER_UPDATED_REEXEC"] = "1"
+        os.execv(sys.executable, [sys.executable, *sys.argv])
+
+    def _start_update_poller(self) -> None:
+        """Background GitHub update poller so downloaded apps sync automatically on push."""
+        if "unittest" in sys.modules or not auto_update_enabled():
+            return
+
+        def _run_check() -> None:
+            if not self._running or self._pending_restart_update:
+                return
+            try:
+                res = updater.check_and_apply_update(quick=True, sync_deps=True, force=False)
+                if res.get("updated"):
+                    def _notify():
+                        if not self._running:
+                            return False
+                        self._show_update_ready_ui(res)
+                        tab = self._active_tab
+                        if tab and tab.term_buffer:
+                            TerminalRenderer.insert_text(
+                                tab.term_buffer, tab.term_view,
+                                f"\n🔄 Update downloaded from GitHub ({res.get('message', '')}). "
+                                "Click '↻ Update Ready' or run /update to restart.\n\n",
+                                "system",
+                            )
+                        return False
+                    GLib.idle_add(_notify)
+            except Exception:
+                pass
+
+        # Initial check 4s after window appears, then every 15 minutes
+        GLib.timeout_add_seconds(4, lambda: (threading.Thread(target=_run_check, daemon=True).start(), False)[1])
+
+        def _periodic():
+            if not self._running:
+                return GLib.SOURCE_REMOVE
+            threading.Thread(target=_run_check, daemon=True).start()
+            return GLib.SOURCE_CONTINUE
+
+        GLib.timeout_add_seconds(900, _periodic)
 
     def _on_settings_saved(self):
         """Immediately updates layouts, queues redraws, and refreshes the tree after saving preferences."""

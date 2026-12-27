@@ -1778,6 +1778,7 @@ class TerminalRenderer:
             "  • /status                 Display active model, workspace, and account details\n"
             "  • /model [id]             Open model selector dialog or switch active AI model\n"
             "  • /settings               Open organized Settings (Fonts, Workspace, Integrations)\n"
+            "  • /update                 Check and install latest updates directly from GitHub\n"
             "  • /font [fetch|search|pt] Manage downloaded fonts, search fetcher & terminal font\n"
             "  • /accounts               Open multi-account manager dialog\n"
             "  • /switch <email>         Switch active Google Antigravity account\n"

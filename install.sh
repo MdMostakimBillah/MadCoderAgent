@@ -72,11 +72,17 @@ chmod +x \
     "$PROJECT_DIR/run_assistant.sh" \
     "$PROJECT_DIR/install_service.sh" \
     "$PROJECT_DIR/setup_desktop_control.sh" \
+    "$PROJECT_DIR/update.sh" \
     "$PROJECT_DIR/bot.py" \
     "$PROJECT_DIR/gnome_assistant.py" \
     "$PROJECT_DIR/run_voice_server.py" \
     "$PROJECT_DIR/desktop_control.py" \
     "$PROJECT_DIR/browser_agent.py" 2>/dev/null || true
+
+# Record baseline GitHub version so ZIP installs also auto-update seamlessly
+RECORD_PY="$PROJECT_DIR/.venv/bin/python3"
+[ -x "$RECORD_PY" ] || RECORD_PY="python3"
+"$RECORD_PY" -m core.updater --record-version >/dev/null 2>&1 || true
 
 # 5. Install desktop application launcher & icon in user profile
 if [ "${1:-}" != "--no-desktop-entry" ] && [ "${2:-}" != "--no-desktop-entry" ]; then
