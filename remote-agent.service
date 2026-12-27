@@ -1,0 +1,32 @@
+[Unit]
+Description=Telegram-Controlled Remote Linux AI Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__USER__
+Group=__GROUP__
+WorkingDirectory=__PROJECT_DIR__
+EnvironmentFile=-__PROJECT_DIR__/.env
+Environment=PYTHONUNBUFFERED=1
+Environment=HOME=__HOME__
+Environment=USER=__USER__
+Environment="PATH=__HOME__/.local/bin:__HOME__/.gemini/antigravity-cli/bin:__HOME__/bin:/usr/local/bin:/usr/bin:/bin"
+ExecStart=__PYTHON_BIN__ __PROJECT_DIR__/bot.py
+
+# Restart Configuration
+Restart=always
+RestartSec=5s
+
+# Security and Sandboxing Limits
+TimeoutStopSec=10s
+LimitNOFILE=65535
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=remote-linux-agent
+
+[Install]
+WantedBy=multi-user.target

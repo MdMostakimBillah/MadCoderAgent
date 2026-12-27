@@ -1,0 +1,52 @@
+# Secrets & local configuration
+.env
+.env.local
+.env.*
+!.env.example
+*.pem
+*.key
+.agent_*.json
+.active_instruction.json
+.telegram_offset
+.telegram_tasks.json
+
+# Runtime state, logs, PIDs & local databases
+*.log
+*.pid
+*.tmp
+*.db
+*.sqlite
+*.sqlite3
+.voice_server.pid
+.voice_server.url
+.voice_tunnel.pid
+cloudflared.log
+voice_server.log
+photo_*.jpg
+
+# Design scratch variants (keep production assets/)
+assets/logo_variants/
+assets/full_emblem_square.png
+assets/mascot_crop_square.png
+assets/mascot_squircle.png
+assets/option1_full_emblem.png
+assets/option2_mascot_focused.png
+assets/transparent_cutout_raw.png
+
+# Virtual environments & caches
+.venv/
+venv/
+node_modules/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# OS / IDE files
+.DS_Store
+.vscode/
+.idea/
+*.swp
+*.swo
