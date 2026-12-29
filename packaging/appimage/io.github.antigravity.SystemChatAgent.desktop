@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=MadCoder Agent
+GenericName=AI System Assistant & Terminal
+Comment=AI coding agent, live model limit fetcher, GNOME workspace & Telegram/voice remote control
+Exec=madcoder-agent
+Icon=io.github.antigravity.SystemChatAgent
+Terminal=false
+Type=Application
+Categories=Development;IDE;
+Keywords=madcoder;assistant;ai;terminal;bash;gnome;agent;
+StartupNotify=true
+StartupWMClass=io.github.antigravity.SystemChatAgent

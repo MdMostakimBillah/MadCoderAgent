@@ -2864,6 +2864,9 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
         """Saves session state and re-execs the desktop app with newly updated code."""
         self._on_window_close_request(None)
         os.environ["MADCODER_UPDATED_REEXEC"] = "1"
+        appimage_path = os.environ.get("APPIMAGE", "")
+        if appimage_path and os.path.isfile(appimage_path) and os.access(appimage_path, os.X_OK):
+            os.execv(appimage_path, [appimage_path, *sys.argv[1:]])
         os.execv(sys.executable, [sys.executable, *sys.argv])
 
     def _start_update_poller(self) -> None:

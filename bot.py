@@ -1242,9 +1242,6 @@ async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     await send_formatted_output(update, context, header, out, footer)
 
 
-TASKS_FILE = BASE_DIR / ".telegram_tasks.json"
-
-
 def record_task_for_desktop(
     instruction: str,
     user_id: int,

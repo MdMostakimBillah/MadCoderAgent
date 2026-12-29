@@ -19,8 +19,9 @@ import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-SETTINGS_FILE = BASE_DIR / ".agent_settings.json"
+from core.config import BASE_DIR, DATA_DIR
+
+SETTINGS_FILE = DATA_DIR / ".agent_settings.json"
 USER_FONTS_DIR = Path.home() / ".local/share/fonts"
 
 

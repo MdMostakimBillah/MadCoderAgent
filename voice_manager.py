@@ -21,15 +21,16 @@ import json
 from pathlib import Path
 from typing import Optional, Tuple
 
-BASE_DIR = Path(__file__).resolve().parent
+from core.config import BASE_DIR, DATA_DIR
+
 PYTHON_EXE = BASE_DIR / ".venv" / "bin" / "python3"
 if not PYTHON_EXE.exists():
     PYTHON_EXE = Path(sys.executable)
 
 RUN_SCRIPT = BASE_DIR / "run_voice_server.py"
-PID_FILE = BASE_DIR / ".voice_server.pid"
-TUNNEL_PID_FILE = BASE_DIR / ".voice_tunnel.pid"
-URL_FILE = BASE_DIR / ".voice_server.url"
+PID_FILE = DATA_DIR / ".voice_server.pid"
+TUNNEL_PID_FILE = DATA_DIR / ".voice_tunnel.pid"
+URL_FILE = DATA_DIR / ".voice_server.url"
 DEFAULT_PORT = 8765
 
 CLOUDFLARED_BIN = shutil.which("cloudflared") or os.path.expanduser("~/.local/bin/cloudflared")
@@ -128,7 +129,7 @@ def start_cloudflared_tunnel(port: int = DEFAULT_PORT) -> Optional[str]:
         except Exception:
             TUNNEL_PID_FILE.unlink(missing_ok=True)
 
-    tunnel_log = BASE_DIR / "cloudflared.log"
+    tunnel_log = DATA_DIR / "cloudflared.log"
     log_fp = open(tunnel_log, "w", encoding="utf-8")
 
     proc = subprocess.Popen(
@@ -162,7 +163,7 @@ def start_voice_server(port: int = DEFAULT_PORT) -> Tuple[bool, str]:
         url = get_voice_server_url()
         return True, f"Voice server is already running (PID: {pid}) at {url}"
 
-    log_path = BASE_DIR / "voice_server.log"
+    log_path = DATA_DIR / "voice_server.log"
     log_file = open(log_path, "a", encoding="utf-8")
 
     env = os.environ.copy()

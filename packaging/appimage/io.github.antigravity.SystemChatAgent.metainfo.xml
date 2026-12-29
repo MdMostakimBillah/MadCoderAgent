@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.antigravity.SystemChatAgent</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <name>MadCoder Agent</name>
+  <summary>Native GNOME GTK4/Libadwaita AI Terminal Workspace &amp; Coding Agent</summary>
+  <description>
+    <p>
+      MadCoder System Agent is a native Linux GTK4/Libadwaita AI coding workspace,
+      multi-provider API &amp; live model limit fetcher, visual browser automator,
+      and bilingual Telegram/voice remote controller.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.antigravity.SystemChatAgent.desktop</launchable>
+  <url type="homepage">https://github.com/MdMostakimBillah/MadCoderAgent</url>
+  <provides>
+    <binary>madcoder-agent</binary>
+  </provides>
+</component>

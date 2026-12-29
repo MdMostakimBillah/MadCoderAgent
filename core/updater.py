@@ -26,7 +26,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
-from core.config import BASE_DIR, ENV_FILE
+from core.config import BASE_DIR, DATA_DIR, ENV_FILE, is_appimage_mode
 
 GITHUB_OWNER = os.getenv("MADCODER_GITHUB_OWNER", "MdMostakimBillah").strip() or "MdMostakimBillah"
 GITHUB_REPO = os.getenv("MADCODER_GITHUB_REPO", "MadCoderAgent").strip() or "MadCoderAgent"
@@ -38,7 +38,10 @@ ARCHIVE_URL = f"https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/archive/refs/hea
 TREE_API_URL = f"https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/git/trees/{GITHUB_BRANCH}?recursive=1"
 COMMIT_API_URL = f"https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/commits/{GITHUB_BRANCH}"
 
-UPDATER_STATE_FILE = BASE_DIR / ".agent_updater.json"
+RELEASES_LATEST_API_URL = f"https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest"
+RELEASES_PAGE_URL = f"https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest"
+
+UPDATER_STATE_FILE = DATA_DIR / ".agent_updater.json"
 
 EXECUTABLE_SCRIPTS: Tuple[str, ...] = (
     "install.sh",
@@ -196,7 +199,12 @@ class GitHubUpdater:
         tree_api_url: str = TREE_API_URL,
     ):
         self.base_dir = Path(base_dir)
-        self.state_file = state_file or (self.base_dir / ".agent_updater.json")
+        if state_file is not None:
+            self.state_file = state_file
+        elif self.base_dir == BASE_DIR:
+            self.state_file = UPDATER_STATE_FILE
+        else:
+            self.state_file = self.base_dir / ".agent_updater.json"
         self.branch = branch
         self.repo_git_url = repo_git_url
         self.info_refs_url = info_refs_url
@@ -357,8 +365,59 @@ class GitHubUpdater:
         })
         return True
 
+    def is_appimage(self) -> bool:
+        """Returns True if this updater targets the bundled read-only AppImage runtime."""
+        try:
+            return self.base_dir.resolve() == BASE_DIR.resolve() and is_appimage_mode()
+        except Exception:
+            return False
+
+    def _check_appimage_release(self, timeout: float = 4.0) -> Dict[str, Any]:
+        """Checks GitHub Releases for the latest AppImage software release."""
+        try:
+            req = urllib.request.Request(
+                RELEASES_LATEST_API_URL,
+                headers={"User-Agent": "MadCoderAgent-Updater/1.0", "Accept": "application/vnd.github+json"},
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            tag = str(data.get("tag_name") or "").strip()
+            html_url = str(data.get("html_url") or RELEASES_PAGE_URL).strip()
+            assets = data.get("assets") or []
+            appimage_url = ""
+            for asset in assets:
+                name = str(asset.get("name") or "")
+                if name.lower().endswith(".appimage"):
+                    appimage_url = str(asset.get("browser_download_url") or "")
+                    break
+            suffix = f" ({tag})" if tag else ""
+            dl = appimage_url or html_url
+            return {
+                "ok": True,
+                "updated": False,
+                "update_available": False,
+                "local_sha": "",
+                "remote_sha": tag,
+                "mode": "appimage",
+                "release_url": dl,
+                "message": f"Running portable AppImage. Latest GitHub release{suffix}: {dl}",
+            }
+        except Exception:
+            return {
+                "ok": True,
+                "updated": False,
+                "update_available": False,
+                "local_sha": "",
+                "remote_sha": "",
+                "mode": "appimage",
+                "release_url": RELEASES_PAGE_URL,
+                "message": f"Running portable AppImage. Download updates from {RELEASES_PAGE_URL}",
+            }
+
     def check_for_updates(self, timeout: float = 4.0) -> Dict[str, Any]:
         """Checks whether upstream GitHub `main` has commits newer than the local copy."""
+        if self.is_appimage():
+            return self._check_appimage_release(timeout=timeout)
         mode = "git" if self.has_git_repo() else "archive"
         local_sha = self.get_local_sha()
         remote_sha = self.get_remote_head_sha(timeout=timeout)
@@ -399,6 +458,8 @@ class GitHubUpdater:
 
     def apply_update(self, timeout: float = 30.0, sync_deps: bool = True, remote_sha: str = "") -> Dict[str, Any]:
         """Downloads and applies the latest update from GitHub without touching user config/secrets."""
+        if self.is_appimage():
+            return self._check_appimage_release(timeout=min(timeout, 8.0))
         old_req_hash = _file_sha256(self.base_dir / "requirements.txt")
         settings_path = self.base_dir / ".agent_settings.json"
         settings_snapshot: Optional[bytes] = None
@@ -596,7 +657,8 @@ class GitHubUpdater:
         force: bool = False,
     ) -> Dict[str, Any]:
         """Checks upstream GitHub and automatically applies updates if newer commits exist."""
-        if not force and not auto_update_enabled(self.base_dir / ".env"):
+        env_path = ENV_FILE if self.base_dir == BASE_DIR else (self.base_dir / ".env")
+        if not force and not auto_update_enabled(env_path):
             return {
                 "ok": True,
                 "updated": False,

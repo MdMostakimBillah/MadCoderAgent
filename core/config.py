@@ -15,17 +15,58 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
-# Base Directories and Paths (resolved dynamically so cloning anywhere works)
+# Base Directories and Paths (resolved dynamically so cloning anywhere or running as AppImage works)
 BASE_DIR = Path(__file__).resolve().parent.parent
 PROJECT_DIR = str(BASE_DIR)
-ENV_FILE = BASE_DIR / ".env"
-TASKS_FILE = BASE_DIR / ".telegram_tasks.json"
-STATE_FILE = BASE_DIR / ".agent_state.json"
-OFFSET_FILE = BASE_DIR / ".telegram_offset"
 ASSETS_DIR = BASE_DIR / "assets"
 LOGO_PATH = ASSETS_DIR / "logo_squircle.png"
-SAVED_SESSIONS_FILE = BASE_DIR / ".agent_sessions.json"
-ACTIVE_INSTRUCTION_FILE = BASE_DIR / ".active_instruction.json"
+
+
+def is_appimage_mode() -> bool:
+    """Returns True when running inside an AppImage or a read-only bundle directory."""
+    if os.environ.get("APPIMAGE") or os.environ.get("APPDIR"):
+        return True
+    try:
+        return not os.access(BASE_DIR, os.W_OK)
+    except Exception:
+        return False
+
+
+def get_data_dir() -> Path:
+    """
+    Returns the writable directory for runtime state, .env, sessions, and settings.
+    - When running inside a writable checkout, uses BASE_DIR directly.
+    - When running inside a read-only AppImage (or MADCODER_DATA_DIR is set),
+      uses ~/.config/madcoder-agent (or $XDG_CONFIG_HOME/madcoder-agent) and seeds .env.
+    """
+    override = os.environ.get("MADCODER_DATA_DIR", "").strip()
+    if override:
+        data_dir = Path(os.path.expanduser(override)).resolve()
+    elif is_appimage_mode():
+        xdg_cfg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+        cfg_root = Path(os.path.expanduser(xdg_cfg)) if xdg_cfg else (Path.home() / ".config")
+        data_dir = cfg_root / "madcoder-agent"
+    else:
+        return BASE_DIR
+
+    try:
+        data_dir.mkdir(parents=True, exist_ok=True)
+        env_target = data_dir / ".env"
+        env_example = BASE_DIR / ".env.example"
+        if not env_target.exists() and env_example.exists():
+            shutil.copy2(env_example, env_target)
+    except Exception:
+        pass
+    return data_dir
+
+
+DATA_DIR = get_data_dir()
+ENV_FILE = DATA_DIR / ".env"
+TASKS_FILE = DATA_DIR / ".telegram_tasks.json"
+STATE_FILE = DATA_DIR / ".agent_state.json"
+OFFSET_FILE = DATA_DIR / ".telegram_offset"
+SAVED_SESSIONS_FILE = DATA_DIR / ".agent_sessions.json"
+ACTIVE_INSTRUCTION_FILE = DATA_DIR / ".active_instruction.json"
 
 # Known rich descriptions for Antigravity CLI models
 MODEL_DESCRIPTIONS: Dict[str, str] = {

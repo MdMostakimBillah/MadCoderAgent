@@ -6,6 +6,7 @@ account management, instruction engine, and telegram integration.
 
 from core.config import (
     BASE_DIR,
+    DATA_DIR,
     PROJECT_DIR,
     ENV_FILE,
     TASKS_FILE,
@@ -17,6 +18,8 @@ from core.config import (
     AVAILABLE_MODELS,
     AVAILABLE_MODES,
     SLASH_COMMANDS,
+    get_data_dir,
+    is_appimage_mode,
     get_extended_env,
     get_allowed_user_ids,
     format_relative_time,
@@ -85,7 +88,10 @@ from core.runner import (
 
 __all__ = [
     "BASE_DIR",
+    "DATA_DIR",
     "PROJECT_DIR",
+    "get_data_dir",
+    "is_appimage_mode",
     "ENV_FILE",
     "TASKS_FILE",
     "STATE_FILE",

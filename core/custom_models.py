@@ -21,10 +21,11 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from core.config import BASE_DIR, DATA_DIR
+
 logger = logging.getLogger("CustomModels")
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-CUSTOM_MODELS_FILE = BASE_DIR / ".agent_custom_models.json"
+CUSTOM_MODELS_FILE = DATA_DIR / ".agent_custom_models.json"
 
 # Supported Provider Specifications
 SUPPORTED_PROVIDERS: Dict[str, Dict[str, Any]] = {

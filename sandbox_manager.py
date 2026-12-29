@@ -15,9 +15,10 @@ from pathlib import Path
 from typing import List, Optional, Set, Callable
 from dotenv import load_dotenv
 
+from core.config import BASE_DIR, ENV_FILE
+
 # Load environment configuration
-BASE_DIR = Path(__file__).resolve().parent
-ENV_PATH = BASE_DIR / ".env"
+ENV_PATH = ENV_FILE
 load_dotenv(dotenv_path=ENV_PATH, override=True)
 
 

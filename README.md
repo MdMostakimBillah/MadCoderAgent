@@ -34,16 +34,46 @@
 
 ## 📥 Download & Install
 
-Anyone can download **MadCoder Agent** directly from GitHub and install it in minutes.
+Anyone can download **MadCoder Agent** as a portable Linux **AppImage** or install directly from GitHub source.
 
-### Option A — Clone with Git (Recommended)
+### Option A — Download Portable AppImage Software (Recommended for End Users)
+
+1. Open **[GitHub Releases](https://github.com/MdMostakimBillah/MadCoderAgent/releases)** and download `MadCoderAgent-x86_64.AppImage`
+2. Make it executable and launch:
+   ```bash
+   chmod +x MadCoderAgent-x86_64.AppImage
+   ./MadCoderAgent-x86_64.AppImage
+   ```
+3. *(Optional)* Add it to your GNOME App Grid / desktop menu:
+   ```bash
+   ./MadCoderAgent-x86_64.AppImage --install-desktop
+   ```
+4. *(Optional)* Launch Telegram Bot or Voice Call Server directly from the same AppImage:
+   ```bash
+   ./MadCoderAgent-x86_64.AppImage --bot
+   ./MadCoderAgent-x86_64.AppImage --voice
+   ```
+
+> **AppImage Data Directory:** When running as an AppImage, your `.env`, API keys, custom models, sessions, and settings are persisted safely outside the read-only bundle in `~/.config/madcoder-agent/` (inspect via `--data-dir`).
+
+#### Build the AppImage Yourself from Source
+
+```bash
+chmod +x build_appimage.sh
+./build_appimage.sh
+# Outputs: dist/MadCoderAgent-x86_64.AppImage (+ .sha256)
+```
+
+---
+
+### Option B — Clone with Git (Auto-Updating Source Install)
 
 ```bash
 git clone https://github.com/MdMostakimBillah/MadCoderAgent.git
 cd MadCoderAgent
 ```
 
-### Option B — Download ZIP from GitHub
+### Option C — Download ZIP from GitHub
 
 1. Open **[github.com/MdMostakimBillah/MadCoderAgent](https://github.com/MdMostakimBillah/MadCoderAgent)**
 2. Click **`<> Code`** → **`Download ZIP`**
@@ -361,6 +391,8 @@ MadCoderAgent/
 ├── desktop_control.py       # Wayland/X11 mouse, keyboard, app, window & system controller
 ├── desktop_executor.py      # Async desktop action plan executor
 ├── atspi_bridge.py          # AT-SPI2 semantic UI accessibility bridge
+├── packaging/appimage/      # AppRun, .desktop, and AppStream metadata for AppImage builds
+├── build_appimage.sh        # Portable Linux AppImage software builder (dist/MadCoderAgent-*.AppImage)
 ├── install.sh               # Portable first-time setup & desktop launcher installer
 ├── run_assistant.sh         # Desktop GUI launcher (auto-syncs updates on launch)
 ├── update.sh                # Standalone GitHub update CLI helper

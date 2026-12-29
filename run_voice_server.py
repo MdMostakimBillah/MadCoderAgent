@@ -12,8 +12,9 @@ import uvicorn
 from pathlib import Path
 from dotenv import load_dotenv
 
-BASE_DIR = Path(__file__).resolve().parent
-ENV_PATH = BASE_DIR / ".env"
+from core.config import BASE_DIR, ENV_FILE
+
+ENV_PATH = ENV_FILE
 load_dotenv(dotenv_path=ENV_PATH, override=True)
 
 # Import orchestrator to register workflow dispatcher

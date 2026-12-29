@@ -50,3 +50,9 @@ __pycache__/
 .idea/
 *.swp
 *.swo
+
+# Build & AppImage artifacts
+build/
+dist/
+*.AppImage
+*.AppImage.sha256

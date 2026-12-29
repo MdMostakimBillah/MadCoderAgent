@@ -30,11 +30,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
-from core.config import BASE_DIR, BUILTIN_MODELS, get_extended_env
+from core.config import BASE_DIR, DATA_DIR, BUILTIN_MODELS, get_extended_env
 
 logger = logging.getLogger("ModelLimits")
 
-LIMITS_CACHE_FILE = BASE_DIR / ".agent_model_limits.json"
+LIMITS_CACHE_FILE = DATA_DIR / ".agent_model_limits.json"
 
 
 def _parse_iso_reset(reset_str: str) -> str:

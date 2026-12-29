@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+# =============================================================================
+# AppRun entrypoint for MadCoder Agent AppImage
+# =============================================================================
+set -e
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+APP_HOME="$HERE/usr/share/madcoder-agent"
+PURE_DEPS="$HERE/usr/lib/python-pure"
+
+export APPDIR="${APPDIR:-$HERE}"
+export PYTHONUNBUFFERED=1
+export GSK_RENDERER="${GSK_RENDERER:-gl}"
+export PATH="$HERE/usr/bin:$HOME/.local/bin:$HOME/.gemini/antigravity-cli/bin:$HOME/bin:$PATH"
+
+# Prepend bundled application code and pure-Python dependencies without masking system GI/GTK bindings
+if [ -d "$PURE_DEPS" ]; then
+    export PYTHONPATH="$APP_HOME:$PURE_DEPS${PYTHONPATH:+:$PYTHONPATH}"
+else
+    export PYTHONPATH="$APP_HOME${PYTHONPATH:+:$PYTHONPATH}"
+fi
+
+DATA_DIR="${MADCODER_DATA_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/madcoder-agent}"
+
+show_help() {
+    cat <<EOF
+MadCoder System Agent (Portable AppImage)
+
+Usage:
+  $(basename "${APPIMAGE:-$0}") [OPTIONS]
+
+Modes:
+  (default)           Launch the GNOME GTK4/Libadwaita Desktop Assistant
+  --bot               Launch the Telegram Remote Bot daemon
+  --voice             Launch the Live Voice Call WebSocket/FastAPI server
+  --install-desktop   Install desktop menu launcher & icon (~/.local/share/applications)
+  --uninstall-desktop Remove the installed desktop launcher
+  --data-dir          Print the writable configuration/data directory ($DATA_DIR)
+  -h, --help          Show this help message
+EOF
+}
+
+show_missing_gtk_help() {
+    local msg
+    msg="MadCoder Agent requires Python 3 + GTK4 / Libadwaita PyGObject bindings (gi, Gtk 4.0, Adw 1).
+
+Install on your distro:
+  Ubuntu/Debian: sudo apt-get install -y python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-gtksource-5
+  Fedora/RHEL:   sudo dnf install -y python3-gobject gtk4 libadwaita gtksourceview5
+  Arch Linux:    sudo pacman -S --needed python-gobject gtk4 libadwaita gtksourceview5"
+    echo "$msg" >&2
+    if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+        if command -v zenity >/dev/null 2>&1; then
+            zenity --error --title="MadCoder Agent - Missing System GTK4 Bindings" --text="$msg" --width=540 2>/dev/null || true
+        elif command -v kdialog >/dev/null 2>&1; then
+            kdialog --error "$msg" --title="MadCoder Agent" 2>/dev/null || true
+        elif command -v notify-send >/dev/null 2>&1; then
+            notify-send -u critical "MadCoder Agent" "$msg" 2>/dev/null || true
+        fi
+    fi
+}
+
+install_desktop_entry() {
+    local target_exec="${APPIMAGE:-$0}"
+    if command -v readlink >/dev/null 2>&1; then
+        target_exec="$(readlink -f "$target_exec" 2>/dev/null || echo "$target_exec")"
+    fi
+    local apps_dir="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+    local icons_dir="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor"
+    mkdir -p "$apps_dir" "$icons_dir/512x512/apps" "$icons_dir/scalable/apps"
+
+    if [ -f "$APP_HOME/assets/logo_squircle.png" ]; then
+        cp -f "$APP_HOME/assets/logo_squircle.png" "$icons_dir/512x512/apps/io.github.antigravity.SystemChatAgent.png"
+    fi
+    if [ -f "$APP_HOME/assets/logo.svg" ]; then
+        cp -f "$APP_HOME/assets/logo.svg" "$icons_dir/scalable/apps/io.github.antigravity.SystemChatAgent.svg"
+    fi
+
+    cat > "$apps_dir/io.github.antigravity.SystemChatAgent.desktop" <<EOF
+[Desktop Entry]
+Name=MadCoder Agent
+GenericName=AI System Assistant & Terminal
+Comment=AI coding agent, live model limit fetcher, GNOME workspace & Telegram/voice remote control
+Exec="$target_exec" %U
+Icon=io.github.antigravity.SystemChatAgent
+Terminal=false
+Type=Application
+Categories=Development;IDE;
+Keywords=madcoder;assistant;ai;terminal;bash;gnome;agent;
+StartupNotify=true
+StartupWMClass=io.github.antigravity.SystemChatAgent
+EOF
+    chmod +x "$apps_dir/io.github.antigravity.SystemChatAgent.desktop" 2>/dev/null || true
+    command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$apps_dir" >/dev/null 2>&1 || true
+    echo "[OK] Installed desktop launcher: $apps_dir/io.github.antigravity.SystemChatAgent.desktop"
+}
+
+uninstall_desktop_entry() {
+    local apps_dir="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+    rm -f "$apps_dir/io.github.antigravity.SystemChatAgent.desktop"
+    command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$apps_dir" >/dev/null 2>&1 || true
+    echo "[OK] Removed desktop launcher."
+}
+
+find_python_for_gui() {
+    local cand
+    for cand in "${MADCODER_PYTHON:-}" python3 /usr/bin/python3; do
+        [ -n "$cand" ] || continue
+        if command -v "$cand" >/dev/null 2>&1; then
+            if "$cand" -c "import gi; gi.require_version('Gtk', '4.0'); gi.require_version('Adw', '1')" 2>/dev/null; then
+                echo "$cand"
+                return 0
+            fi
+        fi
+    done
+    return 1
+}
+
+find_python_basic() {
+    local cand
+    for cand in "${MADCODER_PYTHON:-}" python3 /usr/bin/python3; do
+        [ -n "$cand" ] || continue
+        if command -v "$cand" >/dev/null 2>&1; then
+            echo "$cand"
+            return 0
+        fi
+    done
+    return 1
+}
+
+case "${1:-}" in
+    -h|--help)
+        show_help
+        exit 0
+        ;;
+    --data-dir)
+        mkdir -p "$DATA_DIR"
+        echo "$DATA_DIR"
+        exit 0
+        ;;
+    --install-desktop)
+        install_desktop_entry
+        exit 0
+        ;;
+    --uninstall-desktop)
+        uninstall_desktop_entry
+        exit 0
+        ;;
+    --bot)
+        shift
+        PY_BIN="$(find_python_basic)" || { echo "[ERR] python3 not found." >&2; exit 1; }
+        exec "$PY_BIN" "$APP_HOME/bot.py" "$@"
+        ;;
+    --voice)
+        shift
+        PY_BIN="$(find_python_basic)" || { echo "[ERR] python3 not found." >&2; exit 1; }
+        exec "$PY_BIN" "$APP_HOME/run_voice_server.py" "$@"
+        ;;
+    *)
+        PY_BIN="$(find_python_for_gui)" || { show_missing_gtk_help; exit 1; }
+        exec "$PY_BIN" "$APP_HOME/gnome_assistant.py" "$@"
+        ;;
+esac

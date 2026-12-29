@@ -32,6 +32,7 @@ from core.config import (
     format_relative_time,
     get_available_models,
     get_default_model,
+    is_appimage_mode,
     refresh_builtin_models_from_agy,
 )
 from core.decorators import safe_call
@@ -248,7 +249,7 @@ class InstructionEngine:
             except Exception:
                 pass
 
-        default_dir = str(BASE_DIR)
+        default_dir = os.path.expanduser("~") if is_appimage_mode() else str(BASE_DIR)
 
         for mtime, path, cid in dirs[:max(limit * 3, 50)]:
             if cid in seen_ids:
