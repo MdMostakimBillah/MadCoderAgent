@@ -14,12 +14,21 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 SETTINGS_FILE = BASE_DIR / ".agent_settings.json"
 USER_FONTS_DIR = Path.home() / ".local/share/fonts"
+
+
+def get_user_backup_settings_file() -> Path:
+    """Returns persistent user-level settings backup path outside the app directory."""
+    xdg_cfg = os.getenv("XDG_CONFIG_HOME", "").strip()
+    cfg_root = Path(xdg_cfg) if xdg_cfg else (Path.home() / ".config")
+    return cfg_root / "madcoder-agent" / "settings.json"
 
 FONT_FAMILIES_MONO: List[str] = [
     "Fira Code",
@@ -181,43 +190,71 @@ def extract_font_family_name(font_path: str) -> str:
 class SettingsManager:
     """Singleton manager for application settings, typography, and custom fonts."""
 
-    def __init__(self, file_path: Path = SETTINGS_FILE):
-        self.file_path = file_path
+    def __init__(
+        self,
+        file_path: Path = SETTINGS_FILE,
+        backup_file_path: Optional[Path] = None,
+    ):
+        self.file_path = Path(file_path)
+        if backup_file_path is not None:
+            self.backup_file_path: Optional[Path] = Path(backup_file_path)
+        elif self.file_path == SETTINGS_FILE:
+            self.backup_file_path = get_user_backup_settings_file()
+        else:
+            self.backup_file_path = None
+        self._lock = threading.RLock()
         self._settings: Dict[str, Any] = {}
         USER_FONTS_DIR.mkdir(parents=True, exist_ok=True)
         self.load()
 
-    def load(self) -> Dict[str, Any]:
-        """Loads settings from JSON file, merging with default settings and registering custom fonts."""
-        self._settings = json.loads(json.dumps(DEFAULT_SETTINGS))
-        if self.file_path.exists():
-            try:
-                with open(self.file_path, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                    if isinstance(data, dict):
-                        # Merge typography per-part
-                        if "typography" in data and isinstance(data["typography"], dict):
-                            for part, vals in data["typography"].items():
-                                if part in self._settings["typography"] and isinstance(vals, dict):
-                                    if "font_family" in vals:
-                                        self._settings["typography"][part]["font_family"] = str(vals["font_family"])
-                                    if "font_size" in vals:
-                                        try:
-                                            self._settings["typography"][part]["font_size"] = float(vals["font_size"])
-                                        except (ValueError, TypeError):
-                                            pass
-                        # Load custom fonts
-                        if "custom_fonts" in data and isinstance(data["custom_fonts"], list):
-                            self._settings["custom_fonts"] = data["custom_fonts"]
-                        # Load workspace layout
-                        if "workspace_layout" in data and isinstance(data["workspace_layout"], dict):
-                            self._settings.setdefault("workspace_layout", {}).update(data["workspace_layout"])
-            except Exception as e:
-                print(f"[SETTINGS] Error reading {self.file_path}: {e}")
+    @staticmethod
+    def _read_settings_json(path: Optional[Path]) -> Optional[Dict[str, Any]]:
+        if not path or not path.exists():
+            return None
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return data
+        except Exception as e:
+            print(f"[SETTINGS] Error reading {path}: {e}")
+        return None
 
-        # Register all known custom font files with fontconfig
-        self._register_all_custom_fonts()
-        return self._settings
+    def _merge_loaded_dict(self, data: Dict[str, Any]) -> None:
+        if "typography" in data and isinstance(data["typography"], dict):
+            for part, vals in data["typography"].items():
+                if part in self._settings["typography"] and isinstance(vals, dict):
+                    if "font_family" in vals and str(vals["font_family"]).strip():
+                        self._settings["typography"][part]["font_family"] = str(vals["font_family"])
+                    if "font_size" in vals:
+                        try:
+                            self._settings["typography"][part]["font_size"] = float(vals["font_size"])
+                        except (ValueError, TypeError):
+                            pass
+        if "custom_fonts" in data and isinstance(data["custom_fonts"], list):
+            self._settings["custom_fonts"] = data["custom_fonts"]
+        if "workspace_layout" in data and isinstance(data["workspace_layout"], dict):
+            self._settings.setdefault("workspace_layout", {}).update(data["workspace_layout"])
+
+    def load(self) -> Dict[str, Any]:
+        """Loads settings from JSON file (recovering from user backup if missing/corrupt)."""
+        with self._lock:
+            self._settings = json.loads(json.dumps(DEFAULT_SETTINGS))
+            primary_data = self._read_settings_json(self.file_path)
+            backup_data = self._read_settings_json(self.backup_file_path)
+
+            if primary_data is not None:
+                self._merge_loaded_dict(primary_data)
+                if self.backup_file_path and not self.backup_file_path.exists():
+                    self._write_json_atomic(self.backup_file_path, self._settings)
+            elif backup_data is not None:
+                # Restores saved font/layout settings if app dir was replaced or freshly updated
+                self._merge_loaded_dict(backup_data)
+                self._write_json_atomic(self.file_path, self._settings)
+
+            # Register all known custom font files with fontconfig
+            self._register_all_custom_fonts()
+            return self._settings
 
     def _register_all_custom_fonts(self) -> None:
         """Registers saved custom fonts immediately; runs initial discovery only if none saved."""
@@ -290,35 +327,59 @@ class SettingsManager:
 
         # Update custom_fonts sorted by family name
         new_list = sorted(list(discovered.values()), key=lambda x: x["family"].lower())
-        self._settings["custom_fonts"] = new_list
-
-        if auto_save:
-            self.save()
+        with self._lock:
+            self._settings["custom_fonts"] = new_list
+            if auto_save:
+                self.save()
 
         return new_list
 
-    def save(self) -> bool:
-        """Atomically saves settings to JSON file."""
+    @staticmethod
+    def _write_json_atomic(target: Path, payload: Dict[str, Any]) -> bool:
+        tmp_path = None
         try:
-            tmp = self.file_path.with_name(f"{self.file_path.name}.tmp")
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(self._settings, f, indent=2)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, self.file_path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                "w",
+                dir=target.parent,
+                prefix=f".{target.name}.",
+                suffix=".tmp",
+                delete=False,
+                encoding="utf-8",
+            ) as tmp:
+                tmp_path = Path(tmp.name)
+                json.dump(payload, tmp, indent=2)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+            os.replace(tmp_path, target)
             return True
         except Exception as e:
-            print(f"[SETTINGS] Error saving {self.file_path}: {e}")
+            print(f"[SETTINGS] Error saving {target}: {e}")
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except Exception:
+                    pass
             return False
+
+    def save(self) -> bool:
+        """Thread-safely and atomically saves settings to primary JSON and user-config backup."""
+        with self._lock:
+            snapshot = json.loads(json.dumps(self._settings))
+            ok = self._write_json_atomic(self.file_path, snapshot)
+            if ok and self.backup_file_path:
+                self._write_json_atomic(self.backup_file_path, snapshot)
+            return ok
 
     def get_workspace_layout(self) -> Dict[str, Any]:
         """Returns the workspace layout tree, section ordering, and paned positions."""
-        default_layout = json.loads(json.dumps(DEFAULT_SETTINGS["workspace_layout"]))
-        res = dict(default_layout)
-        cur = self._settings.get("workspace_layout", {})
-        if isinstance(cur, dict):
-            res.update(cur)
-        return res
+        with self._lock:
+            default_layout = json.loads(json.dumps(DEFAULT_SETTINGS["workspace_layout"]))
+            res = dict(default_layout)
+            cur = self._settings.get("workspace_layout", {})
+            if isinstance(cur, dict):
+                res.update(cur)
+            return res
 
     def save_workspace_layout(
         self,
@@ -330,40 +391,46 @@ class SettingsManager:
         ratio_1: Optional[float] = None,
     ) -> bool:
         """Persists the workspace section order, layout tree, and divider positions."""
-        layout = self._settings.setdefault("workspace_layout", {})
-        if section_order:
-            layout["section_order"] = list(section_order)
-        if pos_0 is not None and pos_0 > 0:
-            layout["paned_pos_0"] = int(pos_0)
-        if pos_1 is not None and pos_1 > 0:
-            layout["paned_pos_1"] = int(pos_1)
-        if layout_tree is not None and isinstance(layout_tree, dict):
-            layout["layout_tree"] = layout_tree
-        if ratio_0 is not None and 0.05 <= float(ratio_0) <= 0.95:
-            layout["paned_ratio_0"] = round(float(ratio_0), 4)
-        if ratio_1 is not None and 0.05 <= float(ratio_1) <= 0.95:
-            layout["paned_ratio_1"] = round(float(ratio_1), 4)
-        return self.save()
+        with self._lock:
+            layout = self._settings.setdefault("workspace_layout", {})
+            if section_order:
+                layout["section_order"] = list(section_order)
+            if pos_0 is not None and pos_0 > 0:
+                layout["paned_pos_0"] = int(pos_0)
+            if pos_1 is not None and pos_1 > 0:
+                layout["paned_pos_1"] = int(pos_1)
+            if layout_tree is not None and isinstance(layout_tree, dict):
+                layout["layout_tree"] = layout_tree
+            if ratio_0 is not None and 0.05 <= float(ratio_0) <= 0.95:
+                layout["paned_ratio_0"] = round(float(ratio_0), 4)
+            if ratio_1 is not None and 0.05 <= float(ratio_1) <= 0.95:
+                layout["paned_ratio_1"] = round(float(ratio_1), 4)
+            return self.save()
 
     def get_all(self) -> Dict[str, Any]:
-        return self._settings
+        with self._lock:
+            return self._settings
 
     def get_typography(self, part: str) -> Dict[str, Any]:
         """Returns typography dictionary for specified part (terminal, code_viewer, file_explorer, ui)."""
-        typo = self._settings.get("typography", {})
-        if part in typo:
-            return typo[part].copy()
-        default_typo = DEFAULT_SETTINGS.get("typography", {}).get(part, {})
-        return default_typo.copy()
+        with self._lock:
+            typo = self._settings.get("typography", {})
+            if part in typo:
+                return typo[part].copy()
+            default_typo = DEFAULT_SETTINGS.get("typography", {}).get(part, {})
+            return default_typo.copy()
 
-    def set_typography(self, part: str, font_family: str, font_size: float) -> None:
-        """Updates typography for a specific UI section."""
-        if "typography" not in self._settings:
-            self._settings["typography"] = {}
-        if part not in self._settings["typography"]:
-            self._settings["typography"][part] = {}
-        self._settings["typography"][part]["font_family"] = str(font_family)
-        self._settings["typography"][part]["font_size"] = round(float(font_size), 1)
+    def set_typography(self, part: str, font_family: str, font_size: float, save: bool = False) -> None:
+        """Updates typography for a specific UI section and optionally saves immediately."""
+        with self._lock:
+            if "typography" not in self._settings:
+                self._settings["typography"] = {}
+            if part not in self._settings["typography"]:
+                self._settings["typography"][part] = {}
+            self._settings["typography"][part]["font_family"] = str(font_family)
+            self._settings["typography"][part]["font_size"] = round(float(font_size), 1)
+            if save:
+                self.save()
 
     # -----------------------------------------------------------------
     # Custom Font Management & Import

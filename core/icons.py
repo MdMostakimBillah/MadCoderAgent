@@ -447,10 +447,168 @@ class KoraIconManager:
 
 class SystemIconManager:
     """Standard System & FreeDesktop Icon Manager using Gio and GTK standard themes.
-    Bypasses custom themes like Kora in favor of native system symbolic & themed icons.
+    Resolves native theme symbolic icons (`*-symbolic`) so icons automatically tint
+    to match the application's dark/light software theme rather than rendering
+    full-color raster-style theme illustrations.
     """
     ROBOT_EMOJI = "AI"
     _initialized = False
+    _symbolic_cache: Dict[Tuple[Tuple[str, ...], str], str] = {}
+
+    EXACT_FILE_SYMBOLIC_MAP: Dict[str, Tuple[str, ...]] = {
+        "dockerfile": ("package-x-generic-symbolic", "emblem-system-symbolic", "text-x-generic-symbolic"),
+        "docker-compose.yml": ("package-x-generic-symbolic", "emblem-system-symbolic", "text-x-generic-symbolic"),
+        "docker-compose.yaml": ("package-x-generic-symbolic", "emblem-system-symbolic", "text-x-generic-symbolic"),
+        ".gitignore": ("emblem-system-symbolic", "document-properties-symbolic", "text-x-generic-symbolic"),
+        ".gitattributes": ("emblem-system-symbolic", "document-properties-symbolic", "text-x-generic-symbolic"),
+        ".gitmodules": ("emblem-system-symbolic", "document-properties-symbolic", "text-x-generic-symbolic"),
+        "package.json": ("document-properties-symbolic", "emblem-system-symbolic", "text-x-generic-symbolic"),
+        "package-lock.json": ("document-properties-symbolic", "emblem-system-symbolic", "text-x-generic-symbolic"),
+        "pyproject.toml": ("document-properties-symbolic", "emblem-system-symbolic", "text-x-generic-symbolic"),
+        "requirements.txt": ("document-properties-symbolic", "x-office-document-symbolic", "text-x-generic-symbolic"),
+        "cargo.toml": ("document-properties-symbolic", "emblem-system-symbolic", "text-x-generic-symbolic"),
+        "go.mod": ("document-properties-symbolic", "emblem-system-symbolic", "text-x-generic-symbolic"),
+        "makefile": ("utilities-terminal-symbolic", "application-x-executable-symbolic", "text-x-generic-symbolic"),
+        "cmakelists.txt": ("utilities-terminal-symbolic", "document-properties-symbolic", "text-x-generic-symbolic"),
+        "readme.md": ("x-office-document-symbolic", "text-x-generic-symbolic"),
+        "readme": ("x-office-document-symbolic", "text-x-generic-symbolic"),
+        "changelog.md": ("x-office-document-symbolic", "text-x-generic-symbolic"),
+        "contributing.md": ("x-office-document-symbolic", "text-x-generic-symbolic"),
+        "license": ("application-certificate-symbolic", "x-office-document-symbolic", "text-x-generic-symbolic"),
+        "copying": ("application-certificate-symbolic", "x-office-document-symbolic", "text-x-generic-symbolic"),
+    }
+
+    EXT_SYMBOLIC_MAP: Dict[str, Tuple[str, ...]] = {
+        # Shell & scripts
+        ".sh": ("utilities-terminal-symbolic", "application-x-executable-symbolic", "text-x-generic-symbolic"),
+        ".bash": ("utilities-terminal-symbolic", "application-x-executable-symbolic", "text-x-generic-symbolic"),
+        ".zsh": ("utilities-terminal-symbolic", "application-x-executable-symbolic", "text-x-generic-symbolic"),
+        ".fish": ("utilities-terminal-symbolic", "application-x-executable-symbolic", "text-x-generic-symbolic"),
+        ".bat": ("utilities-terminal-symbolic", "application-x-executable-symbolic", "text-x-generic-symbolic"),
+        ".cmd": ("utilities-terminal-symbolic", "application-x-executable-symbolic", "text-x-generic-symbolic"),
+        ".ps1": ("utilities-terminal-symbolic", "application-x-executable-symbolic", "text-x-generic-symbolic"),
+        # Web / markup
+        ".html": ("text-html-symbolic", "text-x-generic-symbolic"),
+        ".htm": ("text-html-symbolic", "text-x-generic-symbolic"),
+        ".xhtml": ("text-html-symbolic", "text-x-generic-symbolic"),
+        ".xml": ("text-html-symbolic", "text-x-generic-symbolic"),
+        # Docs & text
+        ".md": ("x-office-document-symbolic", "text-x-generic-symbolic"),
+        ".markdown": ("x-office-document-symbolic", "text-x-generic-symbolic"),
+        ".rst": ("x-office-document-symbolic", "text-x-generic-symbolic"),
+        ".txt": ("x-office-document-symbolic", "text-x-generic-symbolic"),
+        ".pdf": ("x-office-document-symbolic", "text-x-generic-symbolic"),
+        ".doc": ("x-office-document-symbolic", "text-x-generic-symbolic"),
+        ".docx": ("x-office-document-symbolic", "text-x-generic-symbolic"),
+        ".odt": ("x-office-document-symbolic", "text-x-generic-symbolic"),
+        ".rtf": ("x-office-document-symbolic", "text-x-generic-symbolic"),
+        ".log": ("x-office-document-symbolic", "text-x-generic-symbolic"),
+        # Spreadsheets / notebooks / tabular
+        ".csv": ("x-office-spreadsheet-symbolic", "x-office-document-symbolic", "text-x-generic-symbolic"),
+        ".tsv": ("x-office-spreadsheet-symbolic", "x-office-document-symbolic", "text-x-generic-symbolic"),
+        ".xls": ("x-office-spreadsheet-symbolic", "x-office-document-symbolic", "text-x-generic-symbolic"),
+        ".xlsx": ("x-office-spreadsheet-symbolic", "x-office-document-symbolic", "text-x-generic-symbolic"),
+        ".ods": ("x-office-spreadsheet-symbolic", "x-office-document-symbolic", "text-x-generic-symbolic"),
+        ".ipynb": ("x-office-spreadsheet-symbolic", "text-x-generic-symbolic"),
+        # Presentations
+        ".ppt": ("x-office-presentation-symbolic", "x-office-document-symbolic", "text-x-generic-symbolic"),
+        ".pptx": ("x-office-presentation-symbolic", "x-office-document-symbolic", "text-x-generic-symbolic"),
+        ".odp": ("x-office-presentation-symbolic", "x-office-document-symbolic", "text-x-generic-symbolic"),
+        # Config & structured data
+        ".json": ("document-properties-symbolic", "emblem-system-symbolic", "text-x-generic-symbolic"),
+        ".json5": ("document-properties-symbolic", "emblem-system-symbolic", "text-x-generic-symbolic"),
+        ".jsonc": ("document-properties-symbolic", "emblem-system-symbolic", "text-x-generic-symbolic"),
+        ".yaml": ("document-properties-symbolic", "emblem-system-symbolic", "text-x-generic-symbolic"),
+        ".yml": ("document-properties-symbolic", "emblem-system-symbolic", "text-x-generic-symbolic"),
+        ".toml": ("document-properties-symbolic", "emblem-system-symbolic", "text-x-generic-symbolic"),
+        ".ini": ("document-properties-symbolic", "emblem-system-symbolic", "text-x-generic-symbolic"),
+        ".cfg": ("document-properties-symbolic", "emblem-system-symbolic", "text-x-generic-symbolic"),
+        ".conf": ("document-properties-symbolic", "emblem-system-symbolic", "text-x-generic-symbolic"),
+        ".env": ("document-properties-symbolic", "emblem-system-symbolic", "text-x-generic-symbolic"),
+        ".lock": ("document-properties-symbolic", "emblem-system-symbolic", "text-x-generic-symbolic"),
+        # Databases
+        ".sql": ("drive-harddisk-symbolic", "network-server-symbolic", "text-x-generic-symbolic"),
+        ".sqlite": ("drive-harddisk-symbolic", "network-server-symbolic", "text-x-generic-symbolic"),
+        ".sqlite3": ("drive-harddisk-symbolic", "network-server-symbolic", "text-x-generic-symbolic"),
+        ".db": ("drive-harddisk-symbolic", "network-server-symbolic", "text-x-generic-symbolic"),
+        # Images & vector graphics
+        ".png": ("image-x-generic-symbolic", "x-office-drawing-symbolic", "text-x-generic-symbolic"),
+        ".jpg": ("image-x-generic-symbolic", "x-office-drawing-symbolic", "text-x-generic-symbolic"),
+        ".jpeg": ("image-x-generic-symbolic", "x-office-drawing-symbolic", "text-x-generic-symbolic"),
+        ".gif": ("image-x-generic-symbolic", "x-office-drawing-symbolic", "text-x-generic-symbolic"),
+        ".webp": ("image-x-generic-symbolic", "x-office-drawing-symbolic", "text-x-generic-symbolic"),
+        ".ico": ("image-x-generic-symbolic", "x-office-drawing-symbolic", "text-x-generic-symbolic"),
+        ".bmp": ("image-x-generic-symbolic", "x-office-drawing-symbolic", "text-x-generic-symbolic"),
+        ".tiff": ("image-x-generic-symbolic", "x-office-drawing-symbolic", "text-x-generic-symbolic"),
+        ".svg": ("image-x-generic-symbolic", "x-office-drawing-symbolic", "text-x-generic-symbolic"),
+        # Audio & video
+        ".mp3": ("audio-x-generic-symbolic", "text-x-generic-symbolic"),
+        ".wav": ("audio-x-generic-symbolic", "text-x-generic-symbolic"),
+        ".flac": ("audio-x-generic-symbolic", "text-x-generic-symbolic"),
+        ".ogg": ("audio-x-generic-symbolic", "text-x-generic-symbolic"),
+        ".m4a": ("audio-x-generic-symbolic", "text-x-generic-symbolic"),
+        ".aac": ("audio-x-generic-symbolic", "text-x-generic-symbolic"),
+        ".opus": ("audio-x-generic-symbolic", "text-x-generic-symbolic"),
+        ".mp4": ("video-x-generic-symbolic", "text-x-generic-symbolic"),
+        ".mkv": ("video-x-generic-symbolic", "text-x-generic-symbolic"),
+        ".webm": ("video-x-generic-symbolic", "text-x-generic-symbolic"),
+        ".mov": ("video-x-generic-symbolic", "text-x-generic-symbolic"),
+        ".avi": ("video-x-generic-symbolic", "text-x-generic-symbolic"),
+        # Archives & packages
+        ".zip": ("package-x-generic-symbolic", "text-x-generic-symbolic"),
+        ".tar": ("package-x-generic-symbolic", "text-x-generic-symbolic"),
+        ".gz": ("package-x-generic-symbolic", "text-x-generic-symbolic"),
+        ".xz": ("package-x-generic-symbolic", "text-x-generic-symbolic"),
+        ".bz2": ("package-x-generic-symbolic", "text-x-generic-symbolic"),
+        ".7z": ("package-x-generic-symbolic", "text-x-generic-symbolic"),
+        ".whl": ("package-x-generic-symbolic", "text-x-generic-symbolic"),
+        ".deb": ("package-x-generic-symbolic", "text-x-generic-symbolic"),
+        ".rpm": ("package-x-generic-symbolic", "text-x-generic-symbolic"),
+        # Fonts
+        ".ttf": ("font-x-generic-symbolic", "text-x-generic-symbolic"),
+        ".otf": ("font-x-generic-symbolic", "text-x-generic-symbolic"),
+        ".woff": ("font-x-generic-symbolic", "text-x-generic-symbolic"),
+        ".woff2": ("font-x-generic-symbolic", "text-x-generic-symbolic"),
+        # Certificates / keys
+        ".pem": ("application-certificate-symbolic", "text-x-generic-symbolic"),
+        ".crt": ("application-certificate-symbolic", "text-x-generic-symbolic"),
+        ".key": ("application-certificate-symbolic", "text-x-generic-symbolic"),
+        ".pub": ("application-certificate-symbolic", "text-x-generic-symbolic"),
+        # Executables / system units
+        ".exe": ("application-x-executable-symbolic", "text-x-generic-symbolic"),
+        ".bin": ("application-x-executable-symbolic", "text-x-generic-symbolic"),
+        ".so": ("application-x-executable-symbolic", "text-x-generic-symbolic"),
+        ".dll": ("application-x-executable-symbolic", "text-x-generic-symbolic"),
+        ".service": ("application-x-executable-symbolic", "emblem-system-symbolic", "text-x-generic-symbolic"),
+        ".desktop": ("application-x-executable-symbolic", "text-x-generic-symbolic"),
+        ".onnx": ("application-x-executable-symbolic", "text-x-generic-symbolic"),
+    }
+
+    FOLDER_SYMBOLIC_MAP: Dict[str, Tuple[str, ...]] = {
+        "documents": ("folder-documents-symbolic", "folder-symbolic"),
+        "docs": ("folder-documents-symbolic", "folder-symbolic"),
+        "doc": ("folder-documents-symbolic", "folder-symbolic"),
+        "guide": ("folder-documents-symbolic", "folder-symbolic"),
+        "manual": ("folder-documents-symbolic", "folder-symbolic"),
+        "download": ("folder-download-symbolic", "folder-symbolic"),
+        "downloads": ("folder-download-symbolic", "folder-symbolic"),
+        "dist": ("folder-download-symbolic", "folder-symbolic"),
+        "build": ("folder-download-symbolic", "folder-symbolic"),
+        "out": ("folder-download-symbolic", "folder-symbolic"),
+        "target": ("folder-download-symbolic", "folder-symbolic"),
+        "pictures": ("folder-pictures-symbolic", "folder-symbolic"),
+        "images": ("folder-pictures-symbolic", "folder-symbolic"),
+        "img": ("folder-pictures-symbolic", "folder-symbolic"),
+        "assets": ("folder-pictures-symbolic", "folder-symbolic"),
+        "static": ("folder-pictures-symbolic", "folder-symbolic"),
+        "media": ("folder-pictures-symbolic", "folder-symbolic"),
+        "music": ("folder-music-symbolic", "folder-symbolic"),
+        "audio": ("folder-music-symbolic", "folder-symbolic"),
+        "videos": ("folder-videos-symbolic", "folder-symbolic"),
+        "video": ("folder-videos-symbolic", "folder-symbolic"),
+        "public": ("folder-publicshare-symbolic", "folder-symbolic"),
+        "templates": ("folder-templates-symbolic", "folder-symbolic"),
+    }
 
     @classmethod
     def init_theme(cls):
@@ -458,6 +616,7 @@ class SystemIconManager:
         if not HAS_GTK or cls._initialized:
             return
         cls._initialized = True
+        cls._symbolic_cache.clear()
         try:
             display = Gdk.Display.get_default() or Gdk.DisplayManager.get().get_default_display()
             if display:
@@ -472,117 +631,109 @@ class SystemIconManager:
             print(f"[SystemIconManager] Error registering search paths: {e}", file=sys.stderr)
 
     @classmethod
+    def _get_icon_theme(cls):
+        if not HAS_GTK or not Gdk or not Gtk:
+            return None
+        try:
+            display = Gdk.Display.get_default()
+            if display:
+                return Gtk.IconTheme.get_for_display(display)
+        except Exception:
+            pass
+        return None
+
+    @classmethod
+    def _resolve_symbolic_icon(cls, candidates: Tuple[str, ...], fallback: str) -> str:
+        """Resolves the first available symbolic icon name from the active GTK icon theme."""
+        theme = cls._get_icon_theme()
+        if not theme:
+            return candidates[0] if candidates else fallback
+        key = (candidates, fallback)
+        cached = cls._symbolic_cache.get(key)
+        if cached is not None:
+            return cached
+        chosen = fallback
+        for cand in candidates:
+            if theme.has_icon(cand):
+                chosen = cand
+                break
+        cls._symbolic_cache[key] = chosen
+        return chosen
+
+    @classmethod
+    def get_file_icon_name(cls, filename_or_path: str) -> str:
+        """Returns a theme-aware symbolic icon name for the given filename or path."""
+        base = os.path.basename(filename_or_path or "").lower()
+        ext = os.path.splitext(base)[1].lower()
+        if base in cls.EXACT_FILE_SYMBOLIC_MAP:
+            return cls._resolve_symbolic_icon(cls.EXACT_FILE_SYMBOLIC_MAP[base], "text-x-generic-symbolic")
+        if ext in cls.EXT_SYMBOLIC_MAP:
+            return cls._resolve_symbolic_icon(cls.EXT_SYMBOLIC_MAP[ext], "text-x-generic-symbolic")
+        return "text-x-generic-symbolic"
+
+    @classmethod
+    def get_folder_icon_name(cls, folder_name: str, is_open: bool = False) -> str:
+        """Returns a theme-aware symbolic icon name for a folder name and expanded state."""
+        if is_open:
+            return cls._resolve_symbolic_icon(("folder-open-symbolic", "folder-symbolic"), "folder-symbolic")
+        base = os.path.basename(folder_name or "").lower()
+        if base in cls.FOLDER_SYMBOLIC_MAP:
+            return cls._resolve_symbolic_icon(cls.FOLDER_SYMBOLIC_MAP[base], "folder-symbolic")
+        return "folder-symbolic"
+
+    @classmethod
+    def get_agent_icon_name(cls) -> str:
+        """Returns a theme-aware symbolic icon name for the active agent indicator."""
+        return cls._resolve_symbolic_icon(
+            ("system-run-symbolic", "cpu-symbolic", "emblem-system-symbolic"),
+            "system-run-symbolic",
+        )
+
+    @classmethod
     @lru_cache(maxsize=512)
     def get_file_gicon(cls, filename_or_path: str):
-        """Returns standard system GIcon for a file path or extension."""
+        """Returns standard symbolic GIcon for a file path or extension."""
         if not Gio:
             return None
-        gicon = None
-        if os.path.exists(filename_or_path):
-            try:
-                gfile = Gio.File.new_for_path(os.path.abspath(filename_or_path))
-                info = gfile.query_info("standard::icon", Gio.FileQueryInfoFlags.NONE, None)
-                gicon = info.get_icon()
-            except Exception:
-                gicon = None
-
-        if not gicon:
-            try:
-                content_type, _ = Gio.content_type_guess(filename_or_path, None)
-                if content_type:
-                    gicon = Gio.content_type_get_icon(content_type)
-            except Exception:
-                gicon = None
-
-        if not gicon:
-            gicon = Gio.ThemedIcon.new("text-x-generic")
-
-        return gicon
+        icon_name = cls.get_file_icon_name(filename_or_path)
+        return Gio.ThemedIcon.new(icon_name)
 
     @classmethod
     def get_file_icon_image(cls, filename_or_path: str, pixel_size: int = 16):
-        """Returns Gtk.Image with the system icon for a file."""
+        """Returns Gtk.Image with a theme-aware symbolic icon for a file."""
         if not HAS_GTK or not Gtk:
             return None
-        gicon = cls.get_file_gicon(filename_or_path)
-        if gicon:
-            img = Gtk.Image.new_from_gicon(gicon)
-        else:
-            img = Gtk.Image.new_from_icon_name("text-x-generic")
-        img.set_pixel_size(pixel_size)
-        return img
-
-    @classmethod
-    def get_folder_icon_image(cls, folder_name: str, is_open: bool = False, pixel_size: int = 16):
-        """Returns Gtk.Image with the system folder icon."""
-        if not HAS_GTK or not Gtk:
-            return None
-        base = os.path.basename(folder_name).lower()
-        special_folders = {
-            "documents": "folder-documents",
-            "docs": "folder-documents",
-            "doc": "folder-documents",
-            "guide": "folder-documents",
-            "download": "folder-download",
-            "downloads": "folder-download",
-            "dist": "folder-download",
-            "build": "folder-download",
-            "pictures": "folder-pictures",
-            "images": "folder-pictures",
-            "img": "folder-pictures",
-            "assets": "folder-pictures",
-            "music": "folder-music",
-            "audio": "folder-music",
-            "videos": "folder-videos",
-            "video": "folder-videos",
-            "development": "folder-development",
-            "src": "folder-development",
-            "source": "folder-development",
-            "pkg": "folder-development",
-            "packages": "folder-development",
-            "git": "folder-git",
-            ".git": "folder-git",
-            "public": "folder-publicshare",
-            "templates": "folder-templates",
-        }
-        if is_open:
-            candidates = ["folder-open", "folder-open-symbolic", "folder", "folder-symbolic"]
-        else:
-            candidates = []
-            if base in special_folders:
-                candidates.extend([special_folders[base], f"{special_folders[base]}-symbolic"])
-            candidates.extend(["folder", "folder-symbolic"])
-
-        display = Gdk.Display.get_default() if Gdk else None
-        theme = Gtk.IconTheme.get_for_display(display) if display else None
-
-        icon_name = "folder"
-        if theme:
-            for cand in candidates:
-                if theme.has_icon(cand):
-                    icon_name = cand
-                    break
-        else:
-            icon_name = candidates[0]
-
+        icon_name = cls.get_file_icon_name(filename_or_path)
         img = Gtk.Image.new_from_icon_name(icon_name)
         img.set_pixel_size(pixel_size)
         return img
 
     @classmethod
-    def get_action_icon_image(cls, action_name: str, pixel_size: int = 16):
-        """Returns Gtk.Image with standard system action icon."""
+    def get_folder_icon_image(cls, folder_name: str, is_open: bool = False, pixel_size: int = 16):
+        """Returns Gtk.Image with a theme-aware symbolic folder icon."""
         if not HAS_GTK or not Gtk:
             return None
-        display = Gdk.Display.get_default() if Gdk else None
-        theme = Gtk.IconTheme.get_for_display(display) if display else None
-        candidates = [action_name, f"{action_name}-symbolic"]
-        chosen = action_name
-        if theme:
-            for cand in candidates:
-                if theme.has_icon(cand):
-                    chosen = cand
-                    break
+        icon_name = cls.get_folder_icon_name(folder_name, is_open=is_open)
+        img = Gtk.Image.new_from_icon_name(icon_name)
+        img.set_pixel_size(pixel_size)
+        return img
+
+    @classmethod
+    def get_agent_icon_image(cls, pixel_size: int = 16):
+        """Returns Gtk.Image with a theme-aware symbolic icon for the agent indicator."""
+        if not HAS_GTK or not Gtk:
+            return None
+        img = Gtk.Image.new_from_icon_name(cls.get_agent_icon_name())
+        img.set_pixel_size(pixel_size)
+        return img
+
+    @classmethod
+    def get_action_icon_image(cls, action_name: str, pixel_size: int = 16):
+        """Returns Gtk.Image with standard system symbolic action icon."""
+        if not HAS_GTK or not Gtk:
+            return None
+        sym_name = action_name if action_name.endswith("-symbolic") else f"{action_name}-symbolic"
+        chosen = cls._resolve_symbolic_icon((sym_name, action_name), sym_name)
         img = Gtk.Image.new_from_icon_name(chosen)
         img.set_pixel_size(pixel_size)
         return img

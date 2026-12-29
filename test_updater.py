@@ -225,6 +225,47 @@ class TestGitHubUpdater(unittest.TestCase):
         _, cmd, _ = eng.resolve_instruction("/update")
         self.assertEqual(cmd, "__UPDATE__")
 
+    def test_archive_and_git_update_preserve_typography_settings(self):
+        """Updating via archive or git preserves saved font family & font size settings."""
+        from core.settings import SettingsManager
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            backup_file = root / "xdg_backup" / "settings.json"
+            settings_file = root / ".agent_settings.json"
+            mgr = SettingsManager(file_path=settings_file, backup_file_path=backup_file)
+            mgr.set_typography("terminal", "Courier Prime", 13.5)
+            mgr.set_typography("ui", "Roboto", 10.5)
+            mgr.save()
+
+            (root / "app.py").write_text("V = 1\n", encoding="utf-8")
+            upd = GitHubUpdater(base_dir=root)
+            upd._save_state({"installed_sha": "1" * 40, "tracked_files": ["app.py"]})
+
+            tar_bytes = _make_tar_gz({
+                "app.py": b"V = 2\n",
+                ".agent_settings.json": b'{"typography":{"terminal":{"font_family":"DEFAULT","font_size":8.0}}}',
+            })
+
+            def fake_urlopen(req, timeout=10):
+                url = getattr(req, "full_url", str(req))
+                if "info/refs" in url:
+                    return _FakeHTTPResp(f"003d{'2' * 40} refs/heads/main\n".encode("utf-8"))
+                if "archive/refs/heads" in url:
+                    return _FakeHTTPResp(tar_bytes)
+                raise AssertionError(f"Unexpected URL: {url}")
+
+            with patch("core.updater.urllib.request.urlopen", side_effect=fake_urlopen):
+                res = upd.check_and_apply_update(quick=True, sync_deps=False, force=True)
+
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["updated"])
+            reloaded = SettingsManager(file_path=settings_file, backup_file_path=backup_file)
+            self.assertEqual(reloaded.get_typography("terminal")["font_family"], "Courier Prime")
+            self.assertEqual(reloaded.get_typography("terminal")["font_size"], 13.5)
+            self.assertEqual(reloaded.get_typography("ui")["font_family"], "Roboto")
+            self.assertEqual(reloaded.get_typography("ui")["font_size"], 10.5)
+
 
 if __name__ == "__main__":
     unittest.main()

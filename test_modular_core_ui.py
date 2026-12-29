@@ -162,14 +162,24 @@ class TestIconManager(unittest.TestCase):
             self.skipTest("PyGObject (gi) not installed in venv; available in system python")
         gicon = SystemIconManager.get_file_gicon("main.py")
         self.assertIsNotNone(gicon)
+        self.assertTrue(SystemIconManager.get_file_icon_name("main.py").endswith("-symbolic"))
+        self.assertTrue(SystemIconManager.get_file_icon_name("config.json").endswith("-symbolic"))
+        self.assertTrue(SystemIconManager.get_file_icon_name("run.sh").endswith("-symbolic"))
+        self.assertTrue(SystemIconManager.get_folder_icon_name("src", is_open=False).endswith("-symbolic"))
+        self.assertTrue(SystemIconManager.get_folder_icon_name("src", is_open=True).endswith("-symbolic"))
+        self.assertTrue(SystemIconManager.get_agent_icon_name().endswith("-symbolic"))
         file_img = SystemIconManager.get_file_icon_image("main.py")
         self.assertIsNotNone(file_img)
+        self.assertTrue((file_img.get_icon_name() or "").endswith("-symbolic"))
         folder_img = SystemIconManager.get_folder_icon_image("src", is_open=False)
         self.assertIsNotNone(folder_img)
+        self.assertTrue((folder_img.get_icon_name() or "").endswith("-symbolic"))
         folder_open_img = SystemIconManager.get_folder_icon_image("src", is_open=True)
         self.assertIsNotNone(folder_open_img)
+        self.assertTrue((folder_open_img.get_icon_name() or "").endswith("-symbolic"))
         act_img = SystemIconManager.get_action_icon_image("view-refresh")
         self.assertIsNotNone(act_img)
+        self.assertTrue((act_img.get_icon_name() or "").endswith("-symbolic"))
 
 
 class TestTelegramTaskManager(unittest.TestCase):
@@ -389,53 +399,61 @@ class TestWorkspaceLayout(unittest.TestCase):
             from gi.repository import Gtk
         except (ImportError, ModuleNotFoundError):
             self.skipTest("PyGObject (gi) not installed")
+        import copy
+        from core.settings import settings_manager
         from ui.workspace_layout import WorkspaceLayoutManager
 
-        mgr = WorkspaceLayoutManager()
-        w1 = Gtk.Box()
-        w2 = Gtk.Box()
-        w3 = Gtk.Box()
+        orig_ws = copy.deepcopy(settings_manager.get_workspace_layout())
+        try:
+            mgr = WorkspaceLayoutManager()
+            w1 = Gtk.Box()
+            w2 = Gtk.Box()
+            w3 = Gtk.Box()
 
-        p1 = mgr.register_section("explorer", "File Explorer", "folder-symbolic", w1)
-        p2 = mgr.register_section("terminal", "Terminal", "utilities-terminal-symbolic", w2)
-        p3 = mgr.register_section("code_viewer", "File View", "text-x-generic-symbolic", w3)
+            p1 = mgr.register_section("explorer", "File Explorer", "folder-symbolic", w1)
+            p2 = mgr.register_section("terminal", "Terminal", "utilities-terminal-symbolic", w2)
+            p3 = mgr.register_section("code_viewer", "File View", "text-x-generic-symbolic", w3)
 
-        self.assertEqual(len(mgr.sections), 3)
-        self.assertIn("explorer", mgr.sections)
-        self.assertIn("terminal", mgr.sections)
-        self.assertIn("code_viewer", mgr.sections)
+            self.assertEqual(len(mgr.sections), 3)
+            self.assertIn("explorer", mgr.sections)
+            self.assertIn("terminal", mgr.sections)
+            self.assertIn("code_viewer", mgr.sections)
 
-        mgr.order = ["explorer", "terminal", "code_viewer"]
-        mgr.rebuild_layout()
-        self.assertEqual(mgr.order, ["explorer", "terminal", "code_viewer"])
+            mgr.apply_preset("columns", ["explorer", "terminal", "code_viewer"])
+            self.assertEqual(mgr.order, ["explorer", "terminal", "code_viewer"])
 
-        # Verify paned structure
-        self.assertEqual(mgr.paned_outer.get_start_child(), p1)
-        self.assertEqual(mgr.paned_inner.get_start_child(), p2)
-        self.assertEqual(mgr.paned_inner.get_end_child(), p3)
+            # Verify paned structure
+            self.assertEqual(mgr.paned_outer.get_start_child(), p1)
+            self.assertEqual(mgr.paned_inner.get_start_child(), p2)
+            self.assertEqual(mgr.paned_inner.get_end_child(), p3)
 
-        # Test shift left/right
-        mgr.shift_section("terminal", -1)
-        self.assertEqual(mgr.order, ["terminal", "explorer", "code_viewer"])
-        self.assertEqual(mgr.paned_outer.get_start_child(), p2)
+            # Test shift left/right
+            mgr.shift_section("terminal", -1)
+            self.assertEqual(mgr.order, ["terminal", "explorer", "code_viewer"])
+            self.assertEqual(mgr.paned_outer.get_start_child(), p2)
 
-        mgr.shift_section("terminal", 1)
-        self.assertEqual(mgr.order, ["explorer", "terminal", "code_viewer"])
+            mgr.shift_section("terminal", 1)
+            self.assertEqual(mgr.order, ["explorer", "terminal", "code_viewer"])
 
-        # Test drag-and-drop reorder
-        mgr.reorder("code_viewer", "explorer", place_after=False)
-        self.assertEqual(mgr.order, ["code_viewer", "explorer", "terminal"])
-        self.assertEqual(mgr.paned_outer.get_start_child(), p3)
+            # Test drag-and-drop reorder
+            mgr.reorder("code_viewer", "explorer", place_after=False)
+            self.assertEqual(mgr.order, ["code_viewer", "explorer", "terminal"])
+            self.assertEqual(mgr.paned_outer.get_start_child(), p3)
 
-        # Test visibility toggling
-        mgr.set_section_visible("code_viewer", False)
-        self.assertFalse(mgr.is_section_visible("code_viewer"))
-        mgr.set_section_visible("code_viewer", True)
-        self.assertTrue(mgr.is_section_visible("code_viewer"))
-
-        # Restore default order
-        mgr.order = ["explorer", "terminal", "code_viewer"]
-        mgr.rebuild_layout()
+            # Test visibility toggling
+            mgr.set_section_visible("code_viewer", False)
+            self.assertFalse(mgr.is_section_visible("code_viewer"))
+            mgr.set_section_visible("code_viewer", True)
+            self.assertTrue(mgr.is_section_visible("code_viewer"))
+        finally:
+            settings_manager.save_workspace_layout(
+                orig_ws.get("section_order", ["explorer", "terminal", "code_viewer"]),
+                orig_ws.get("paned_pos_0", 260),
+                orig_ws.get("paned_pos_1", 600),
+                layout_tree=orig_ws.get("layout_tree"),
+                ratio_0=orig_ws.get("paned_ratio_0", 0.24),
+                ratio_1=orig_ws.get("paned_ratio_1", 0.55),
+            )
 
     def test_compact_centered_section_headers(self):
         """File Explorer, Terminal, and File View headers all share the compact centered floating pill design."""
@@ -491,22 +509,80 @@ class TestWorkspaceLayout(unittest.TestCase):
 
         _wait_alloc(p_code)
 
+        # Collapsed by default: top dragging bar is hidden, small pull handle is visible & line is centered
+        self.assertFalse(p_code.is_header_expanded())
+        self.assertFalse(hasattr(p_code, "_handle_motion_ctrl"))
+        self.assertTrue(p_code.pull_handle.get_visible())
         _, content_b = p_code.content_box.compute_bounds(p_code)
-        _, header_b = p_code.header.compute_bounds(p_code)
+        _, collapsed_rev_b = p_code._header_revealer.compute_bounds(p_code)
+        _, handle_b = p_code.pull_handle.compute_bounds(p_code)
+        _, bar_b = p_code._pull_bar.compute_bounds(p_code)
         self.assertAlmostEqual(content_b.origin.y, 0.0, delta=0.5)
         self.assertAlmostEqual(content_b.size.height, float(p_code.get_height()), delta=0.5)
-        self.assertLess(header_b.size.width, float(p_code.get_width()) * 0.6)
+        self.assertLessEqual(collapsed_rev_b.size.height, 1.0)
+        self.assertGreater(handle_b.size.height, 4.0)
+        self.assertLessEqual(handle_b.size.height, 20.0)
+        # Handle is horizontally centered in the pane, and line bar is centered inside the handle
+        self.assertAlmostEqual(
+            handle_b.origin.x + handle_b.size.width / 2.0,
+            float(p_code.get_width()) / 2.0,
+            delta=1.5,
+        )
+        self.assertAlmostEqual(
+            bar_b.origin.x + bar_b.size.width / 2.0,
+            handle_b.origin.x + handle_b.size.width / 2.0,
+            delta=1.0,
+        )
+        self.assertAlmostEqual(
+            bar_b.origin.y + bar_b.size.height / 2.0,
+            handle_b.origin.y + handle_b.size.height / 2.0,
+            delta=1.5,
+        )
 
-        # Verify File Explorer header also floats without overlapping robot_banner
+        # Clicking collapsed handle without dragging down must NOT open the bar
+        p_code.handle_drag.emit("drag-begin", 10.0, 4.0)
+        p_code.handle_drag.emit("drag-end", 0.0, 1.0)
+        _wait_alloc(p_code)
+        self.assertFalse(p_code.is_header_expanded())
+
+        # Grabbing and dragging down opens the bar
+        p_code.handle_drag.emit("drag-begin", 10.0, 4.0)
+        p_code.handle_drag.emit("drag-update", 0.0, 12.0)
+        p_code.handle_drag.emit("drag-end", 0.0, 12.0)
+        _wait_alloc(p_code)
+        self.assertTrue(p_code.is_header_expanded())
+        _, header_b = p_code.header.compute_bounds(p_code)
+        self.assertLess(header_b.size.width, float(p_code.get_width()) * 0.6)
+        self.assertGreaterEqual(header_b.size.height, 18.0)
+
+        # Verify File Explorer starts collapsed cleanly above robot_banner and opens on grab & drag down
         win.set_child(p_exp)
         _wait_alloc(p_exp)
 
+        self.assertFalse(p_exp.is_header_expanded())
         _, exp_content_b = p_exp.content_box.compute_bounds(p_exp)
+        _, exp_handle_b = p_exp.pull_handle.compute_bounds(p_exp)
+        _, robot_b_collapsed = exp.robot_banner.compute_bounds(p_exp)
+        self.assertAlmostEqual(exp_content_b.origin.y, 0.0, delta=0.5)
+        self.assertGreaterEqual(robot_b_collapsed.origin.y, exp_handle_b.origin.y + exp_handle_b.size.height)
+
+        # Grab & drag down on pull_handle opens the bar; drag up closes it
+        p_exp.handle_drag.emit("drag-begin", 10.0, 4.0)
+        p_exp.handle_drag.emit("drag-update", 0.0, 12.0)
+        p_exp.handle_drag.emit("drag-end", 0.0, 12.0)
+        _wait_alloc(p_exp)
+        self.assertTrue(p_exp.is_header_expanded())
+
         _, exp_header_b = p_exp.header.compute_bounds(p_exp)
         _, robot_b = exp.robot_banner.compute_bounds(p_exp)
-        self.assertAlmostEqual(exp_content_b.origin.y, 0.0, delta=0.5)
         self.assertLess(exp_header_b.size.width, float(p_exp.get_width()) * 0.6)
         self.assertGreaterEqual(robot_b.origin.y, exp_header_b.origin.y + exp_header_b.size.height)
+
+        p_exp.handle_drag.emit("drag-begin", 10.0, 4.0)
+        p_exp.handle_drag.emit("drag-update", 0.0, -14.0)
+        p_exp.handle_drag.emit("drag-end", 0.0, -14.0)
+        _wait_alloc(p_exp)
+        self.assertFalse(p_exp.is_header_expanded())
         win.destroy()
 
     def test_pip_terminal_buttons_work_independently_of_drag(self):
@@ -1117,6 +1193,19 @@ class TestWorkspaceLayout(unittest.TestCase):
                     self.assertIn(os.path.abspath(txt_path), dock.attached_files)
                     self.assertEqual(pip._attached_files, dock.attached_files)
 
+                # Put plain text on clipboard and paste into InputDock entry (empty & selection replace)
+                cb.set("hello\nworld")
+                dock.entry.get_delegate().emit("paste-clipboard")
+                _pump(80)
+                self.assertEqual(dock.entry.get_text(), "hello world")
+
+                dock.entry.set_text("fix old bug")
+                dock.entry.select_region(4, 7)
+                cb.set("new")
+                dock.entry.get_delegate().emit("paste-clipboard")
+                _pump(80)
+                self.assertEqual(dock.entry.get_text(), "fix new bug")
+
             # Sending from PipTerminalCard with attachments even when entry is empty succeeds
             dock.add_attachment(doc_path)
             pip._on_pip_send()
@@ -1150,6 +1239,68 @@ class TestWorkspaceLayout(unittest.TestCase):
         self.assertEqual(pane.title_lbl.get_text(), "Explorer")
         self.assertEqual(pane.subpath_lbl.get_text(), "edutech")
         self.assertTrue(pane.subpath_lbl.get_visible())
+
+    def test_explorer_and_code_viewer_use_theme_symbolic_icons(self):
+        """File Explorer folders, files, agent banner, and Code Viewer header use GTK symbolic icons, not SVG files."""
+        try:
+            import gi
+            gi.require_version("Gtk", "4.0")
+            from gi.repository import Gtk
+        except (ImportError, ModuleNotFoundError):
+            self.skipTest("PyGObject (gi) not installed")
+        from types import SimpleNamespace
+        from ui.explorer import VSCodeExplorerView
+        from ui.code_viewer import AgentCodeViewer
+        from ui.workspace_layout import WorkspaceLayoutManager
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            sub = os.path.join(tmpdir, "src")
+            os.makedirs(sub, exist_ok=True)
+            py_file = os.path.join(sub, "app.py")
+            with open(py_file, "w") as f:
+                f.write("print('ok')\n")
+
+            exp = VSCodeExplorerView(engine=SimpleNamespace(cwd=tmpdir))
+            exp.expanded_paths.add(sub)
+            exp.set_visible(True)
+            exp.rescan(force=True)
+
+            # Banner icon uses symbolic icon_name
+            self.assertEqual(exp.robot_ico.get_storage_type(), Gtk.ImageType.ICON_NAME)
+            self.assertTrue((exp.robot_ico.get_icon_name() or "").endswith("-symbolic"))
+
+            # Collect all Gtk.Image icons in tree rows
+            images = []
+            row = exp.tree_container.get_first_child()
+            while row is not None:
+                child = row.get_first_child()
+                while child is not None:
+                    if isinstance(child, Gtk.Image):
+                        images.append(child)
+                    child = child.get_next_sibling()
+                row = row.get_next_sibling()
+
+            self.assertGreaterEqual(len(images), 2)
+            for img in images:
+                self.assertEqual(img.get_storage_type(), Gtk.ImageType.ICON_NAME)
+                self.assertTrue((img.get_icon_name() or "").endswith("-symbolic"))
+
+            # Agent activity updates keep symbolic icon_name
+            exp.set_agent_activity(py_file, "editing")
+            self.assertEqual(exp.robot_ico.get_storage_type(), Gtk.ImageType.ICON_NAME)
+            self.assertTrue((exp.robot_ico.get_icon_name() or "").endswith("-symbolic"))
+            exp.clear_agent_active()
+            self.assertEqual(exp.robot_ico.get_storage_type(), Gtk.ImageType.ICON_NAME)
+            self.assertTrue((exp.robot_ico.get_icon_name() or "").endswith("-symbolic"))
+
+            # Code viewer pane header also stays symbolic
+            mgr = WorkspaceLayoutManager()
+            cv = AgentCodeViewer(engine=SimpleNamespace(cwd=tmpdir))
+            pane = mgr.register_section("code_viewer", "File View", "text-x-generic-symbolic", cv)
+            cv.set_section_pane(pane)
+            cv.open_file(py_file, user_initiated=False)
+            self.assertEqual(pane.icon_img.get_storage_type(), Gtk.ImageType.ICON_NAME)
+            self.assertTrue((pane.icon_img.get_icon_name() or "").endswith("-symbolic"))
 
     def test_custom_model_manager_crud_and_env(self):
         """Tests CustomModelManager creation, storage, environment export, and deletion."""
@@ -1247,24 +1398,43 @@ class TestWorkspaceLayout(unittest.TestCase):
             custom_models_manager.remove_provider_models("opencode")
 
     def test_font_path_linking_and_typography(self):
-        """Tests linking downloaded font paths and updating typography."""
-        from core.settings import settings_manager
+        """Tests linking downloaded font paths, isolated persistence, and backup recovery across updates."""
+        from pathlib import Path
+        from core.settings import SettingsManager
 
-        # Test path expansion and font import with tilde path
-        font_path = "~/.fonts/Fira Code/FiraCode-Regular.ttf"
-        if os.path.exists(os.path.expanduser(font_path)):
-            entry = settings_manager.import_font_file(font_path, set_as_terminal_font=True)
-            self.assertIsNotNone(entry)
-            self.assertEqual(entry["family"], "Fira Code")
-            self.assertEqual(settings_manager.get_typography("terminal")["font_family"], "Fira Code")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            primary_file = tmp_root / ".agent_settings.json"
+            backup_file = tmp_root / "backup" / "settings.json"
+            mgr = SettingsManager(file_path=primary_file, backup_file_path=backup_file)
 
-            # Clean up
-            settings_manager.remove_custom_font("Fira Code")
+            font_path = "~/.fonts/Fira Code/FiraCode-Regular.ttf"
+            if os.path.exists(os.path.expanduser(font_path)):
+                entry = mgr.import_font_file(font_path, set_as_terminal_font=True)
+                self.assertIsNotNone(entry)
+                self.assertEqual(entry["family"], "Fira Code")
+                self.assertEqual(mgr.get_typography("terminal")["font_family"], "Fira Code")
+                mgr.remove_custom_font("Fira Code")
 
-        # Test manual font family setting
-        settings_manager.set_typography("terminal", "Fira Code", 11.0)
-        self.assertEqual(settings_manager.get_typography("terminal")["font_family"], "Fira Code")
-        self.assertEqual(settings_manager.get_typography("terminal")["font_size"], 11.0)
+            mgr.set_typography("terminal", "Courier Prime", 12.5, save=True)
+            mgr.set_typography("code_viewer", "JetBrains Mono", 11.0, save=True)
+            self.assertEqual(mgr.get_typography("terminal")["font_family"], "Courier Prime")
+            self.assertEqual(mgr.get_typography("terminal")["font_size"], 12.5)
+            self.assertTrue(primary_file.exists())
+            self.assertTrue(backup_file.exists())
+
+            # Simulate fresh install / missing primary file or corrupt primary JSON -> recovers from backup
+            primary_file.unlink()
+            recovered = SettingsManager(file_path=primary_file, backup_file_path=backup_file)
+            self.assertEqual(recovered.get_typography("terminal")["font_family"], "Courier Prime")
+            self.assertEqual(recovered.get_typography("terminal")["font_size"], 12.5)
+            self.assertEqual(recovered.get_typography("code_viewer")["font_family"], "JetBrains Mono")
+            self.assertEqual(recovered.get_typography("code_viewer")["font_size"], 11.0)
+
+            primary_file.write_text("{CORRUPT JSON", encoding="utf-8")
+            recovered2 = SettingsManager(file_path=primary_file, backup_file_path=backup_file)
+            self.assertEqual(recovered2.get_typography("terminal")["font_family"], "Courier Prime")
+            self.assertEqual(recovered2.get_typography("terminal")["font_size"], 12.5)
 
     def test_terminal_renderer_agent_response_formatting(self):
         """Tests professional agent response text rendering with markdown tags."""
@@ -2270,7 +2440,12 @@ class TestWorkspaceLayout(unittest.TestCase):
             if pop.get_parent() is not None:
                 pop.unparent()
 
-            # Test SettingsDialog 2D shape + slot order callback
+            # Test SettingsDialog 2D shape + slot order callback (ensure starting shape != index 1)
+            from ui.workspace_layout import build_tree_from_preset
+            settings_manager.save_workspace_layout(
+                ["explorer", "terminal", "code_viewer"],
+                layout_tree=build_tree_from_preset("columns", ["explorer", "terminal", "code_viewer"]),
+            )
             cb_orders = []
             dlg = SettingsDialog(on_reset_layout_cb=lambda o: cb_orders.append(list(o)))
             self.assertTrue(hasattr(dlg, "ws_shape_combo"))
@@ -2290,6 +2465,163 @@ class TestWorkspaceLayout(unittest.TestCase):
             gnome_assistant.SystemAssistantWindow._on_workspace_layout_changed(dummy_win, cb_orders[0])
             self.assertEqual(mgr.get_current_preset_id(), "top_two_bottom_one")
             self.assertEqual(mgr.paned_outer.get_orientation(), Gtk.Orientation.VERTICAL)
+        finally:
+            settings_manager.save_workspace_layout(
+                orig_ws.get("section_order", ["explorer", "terminal", "code_viewer"]),
+                orig_ws.get("paned_pos_0", 260),
+                orig_ws.get("paned_pos_1", 600),
+                layout_tree=orig_ws.get("layout_tree"),
+                ratio_0=orig_ws.get("paned_ratio_0", 0.24),
+                ratio_1=orig_ws.get("paned_ratio_1", 0.55),
+            )
+
+    def test_workspace_header_gesture_drag_over_textview_and_2d_drop(self):
+        """Tests unified GestureDrag dragging across TextView/SourceView/InputDock, ghost pill, preview, and Escape cancel."""
+        try:
+            import gi
+            gi.require_version("Gtk", "4.0")
+            from gi.repository import GLib, Gtk
+        except (ImportError, ModuleNotFoundError):
+            self.skipTest("PyGObject (gi) not installed")
+
+        import copy
+        from core.settings import settings_manager
+        from ui.code_viewer import AgentCodeViewer
+        from ui.input_dock import InputDock
+        from ui.workspace_layout import WorkspaceLayoutManager
+
+        orig_ws = copy.deepcopy(settings_manager.get_workspace_layout())
+        try:
+            mgr = WorkspaceLayoutManager()
+            p_exp = mgr.register_section("explorer", "File Explorer", "folder-symbolic", Gtk.Box())
+
+            tbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            tv = Gtk.TextView()
+            tv.set_editable(False)
+            tv.set_vexpand(True)
+            tbox.append(tv)
+            dock = InputDock(lambda _t: None, lambda: None, lambda _b: None)
+            tbox.append(dock)
+            p_term = mgr.register_section("terminal", "Terminal", "utilities-terminal-symbolic", tbox)
+
+            cv = AgentCodeViewer()
+            p_code = mgr.register_section("code_viewer", "File View", "text-x-generic-symbolic", cv)
+
+            btn = Gtk.Button(icon_name="view-grid-symbolic")
+            p_exp.add_custom_action(btn)
+
+            # Header should use GestureDrag without conflicting DragSource / DropTarget
+            for pane in (p_exp, p_term, p_code):
+                self.assertFalse(hasattr(pane, "drag_source"))
+                self.assertFalse(hasattr(pane, "drop_target"))
+                self.assertTrue(hasattr(pane, "gesture_drag"))
+                self.assertTrue(pane.header.has_css_class("section-drag-header-compact"))
+                self.assertFalse(pane.header.get_hexpand())
+                self.assertEqual(pane.header.get_halign(), Gtk.Align.CENTER)
+
+            mgr.apply_preset("columns", ["explorer", "terminal", "code_viewer"])
+
+            win = Gtk.Window()
+            win.set_default_size(1100, 700)
+            win.set_child(mgr.widget)
+            win.present()
+            try:
+                def _pump(ms: int = 25):
+                    loop = GLib.MainLoop()
+                    GLib.timeout_add(ms, lambda: (loop.quit(), False)[1])
+                    loop.run()
+
+                for _ in range(15):
+                    _pump(25)
+                    if p_term.get_width() > 100 and p_code.get_width() > 100:
+                        break
+
+                # Reveal explorer header bar before testing button vs grip hit-testing
+                p_exp.set_header_expanded(True, pinned=True, animate=False)
+                for _ in range(15):
+                    _pump(20)
+                    if p_exp.header.get_width() > 0 and p_exp.header.get_height() > 0:
+                        break
+
+                # Clicking an action button on the header must NOT start dragging
+                _, btn_b = btn.compute_bounds(p_exp.header)
+                self.assertTrue(
+                    p_exp._is_hit_on_button(
+                        p_exp.header,
+                        btn_b.origin.x + btn_b.size.width / 2.0,
+                        btn_b.origin.y + btn_b.size.height / 2.0,
+                    )
+                )
+                _, grip_b = p_exp.grip.compute_bounds(p_exp.header)
+                self.assertFalse(
+                    p_exp._is_hit_on_button(
+                        p_exp.header,
+                        grip_b.origin.x + grip_b.size.width / 2.0,
+                        grip_b.origin.y + grip_b.size.height / 2.0,
+                    )
+                )
+
+                # Header pill height (y=20) on a top pane should select interior 'top', not 'root_top'
+                z_hdr, _, _ = mgr.classify_drop(p_term, p_term.get_width() * 0.5, 20.0, src_id="explorer")
+                self.assertEqual(z_hdr, "top")
+                z_bezel, _, _ = mgr.classify_drop(p_term, p_term.get_width() * 0.5, 6.0, src_id="explorer")
+                self.assertEqual(z_bezel, "root_top")
+
+                # Simulate dragging Explorer over File View (GtkSource.View) bottom half
+                _, code_b = p_code.compute_bounds(mgr.overlay)
+                drop_x = code_b.origin.x + code_b.size.width * 0.5
+                drop_y = code_b.origin.y + code_b.size.height - 45.0
+
+                mgr.set_active_drag_source("explorer")
+                mgr.update_drag_hover(p_exp, drop_x, drop_y)
+                _pump(20)
+                self.assertTrue(mgr.drag_ghost_box.get_visible())
+                self.assertTrue(mgr.drop_preview_box.get_visible())
+                self.assertTrue(p_code.has_css_class("drop-indicator-bottom"))
+                self.assertFalse(p_term.has_css_class("drop-indicator-bottom"))
+
+                # Escape cancels active drag without modifying layout
+                mgr.cancel_active_drag()
+                self.assertIsNone(mgr.active_drag_source)
+                self.assertFalse(mgr.drop_preview_box.get_visible())
+                self.assertFalse(mgr.drag_ghost_box.get_visible())
+                self.assertEqual(mgr.get_current_preset_id(), "columns")
+
+                # Dragging Explorer onto bottom of Terminal (Gtk.TextView + InputDock) commits 2D drop
+                _, term_b = p_term.compute_bounds(mgr.overlay)
+                t_drop_x = term_b.origin.x + term_b.size.width * 0.5
+                t_drop_y = term_b.origin.y + term_b.size.height - 45.0
+                mgr.update_drag_hover(p_exp, t_drop_x, t_drop_y)
+                self.assertTrue(p_term.has_css_class("drop-indicator-bottom"))
+                committed = mgr.finish_drag_drop(p_exp, t_drop_x, t_drop_y)
+                mgr.clear_all_drop_indicators()
+                self.assertTrue(committed)
+                self.assertEqual(dock.get_text(), "")
+                self.assertEqual(mgr.get_current_preset_id(), "left_stack_right_full")
+                self.assertEqual(mgr.paned_outer.get_orientation(), Gtk.Orientation.HORIZONTAL)
+                self.assertEqual(mgr.paned_inner.get_orientation(), Gtk.Orientation.VERTICAL)
+                self.assertEqual(mgr.paned_inner.get_start_child(), p_term)
+                self.assertEqual(mgr.paned_inner.get_end_child(), p_exp)
+
+                # Dragging Terminal to outer top edge (< 0 clamped) docks full-width top
+                mgr.update_drag_hover(p_term, term_b.origin.x + 120.0, -15.0)
+                self.assertEqual(mgr.drop_preview_label.get_text(), "Top · Full Width")
+                committed_top = mgr.finish_drag_drop(p_term, term_b.origin.x + 120.0, -15.0)
+                mgr.clear_all_drop_indicators()
+                self.assertTrue(committed_top)
+                self.assertEqual(mgr.get_current_preset_id(), "top_one_bottom_two")
+                self.assertEqual(mgr.paned_outer.get_start_child(), p_term)
+
+                # Re-dragging already full-width top Terminal to outer top edge is a no-op
+                self.assertFalse(mgr.would_drop_change_layout("terminal", "terminal", "root_top"))
+                mgr.update_drag_hover(p_term, 300.0, 2.0)
+                self.assertFalse(mgr.drop_preview_box.get_visible())
+                mgr.clear_all_drop_indicators()
+            finally:
+                if mgr._save_timer_id:
+                    GLib.source_remove(mgr._save_timer_id)
+                    mgr._save_timer_id = None
+                win.destroy()
         finally:
             settings_manager.save_workspace_layout(
                 orig_ws.get("section_order", ["explorer", "terminal", "code_viewer"]),

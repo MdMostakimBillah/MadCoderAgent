@@ -129,12 +129,20 @@ def _insert_text_at_entry_cursor(entry: Gtk.Entry, text: str) -> None:
         return
     clean = text.replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
     try:
-        has_sel, start, end = entry.get_selection_bounds()
-        if has_sel:
-            entry.delete_text(start, end)
-            pos = start
+        bounds = entry.get_selection_bounds()
+        if isinstance(bounds, tuple) and len(bounds) == 2:
+            has_sel, start, end = True, int(bounds[0]), int(bounds[1])
+        elif isinstance(bounds, tuple) and len(bounds) == 3:
+            has_sel, start, end = bool(bounds[0]), int(bounds[1]), int(bounds[2])
         else:
-            pos = entry.get_position()
+            has_sel, start, end = False, 0, 0
+
+        if has_sel and start != end:
+            lo, hi = min(start, end), max(start, end)
+            entry.delete_text(lo, hi)
+            pos = lo
+        else:
+            pos = int(entry.get_position())
         buf = entry.get_buffer()
         buf.insert_text(pos, clean, -1)
         entry.set_position(pos + len(clean))
@@ -291,7 +299,13 @@ def _read_uri_or_image_or_text(
         return True
 
     # 5. Plain text: check if copied text is pure local file path(s), else paste text normally
-    has_text = fmts.contain_gtype(GObject.TYPE_STRING) or fmts.contain_mime_type("text/plain") or fmts.contain_mime_type("text/plain;charset=utf-8")
+    mime_list = [m.lower() for m in (fmts.get_mime_types() or ())]
+    has_text = (
+        fmts.contain_gtype(GObject.TYPE_STRING)
+        or fmts.contain_mime_type("text/plain")
+        or fmts.contain_mime_type("text/plain;charset=utf-8")
+        or any(m.startswith("text/plain") or m in ("utf8_string", "string", "text") for m in mime_list)
+    )
     if has_text and fallback_text_cb:
         _try_read_text(clipboard, on_attach, fallback_text_cb)
         return True

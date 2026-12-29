@@ -3,8 +3,8 @@
 ui.explorer - VS Code-Style File System Explorer & Live Agent Robot Runner
 =========================================================================
 - Collapsible directories with '▾' (expanded) and '▸' (collapsed)
-- File type icons from Kora icon theme (.py, .js, .json, .md, .sh, etc.)
-- Live Agent Robot Runner Badge (org.gnome.Robots): tracks files the agent is checking or editing
+- Theme-aware symbolic file & folder icons from the active GTK icon theme
+- Live Agent Status Badge (symbolic icon): tracks files the agent is checking or editing
 - Modified / Added status indicators ('M' in amber, 'A' in green)
 - Smooth auto-scroll tracking active AI target files
 - Lazy rendering when hidden (dirty flag) for zero idle overhead
@@ -22,7 +22,7 @@ gi.require_version("GLib", "2.0")
 gi.require_version("Pango", "1.0")
 from gi.repository import Gdk, Gio, GLib, GObject, Gtk, Pango
 
-from core.icons import KoraIconManager
+from core.icons import SystemIconManager
 
 
 class VSCodeExplorerView(Gtk.Box):
@@ -81,9 +81,22 @@ class VSCodeExplorerView(Gtk.Box):
             self.add_css_class("vscode-explorer-compact-header")
         else:
             self.remove_css_class("vscode-explorer-compact-header")
-        if hasattr(self, "robot_banner") and self.robot_banner:
-            self.robot_banner.set_margin_top(49 if is_compact_pane else 0)
+        expanded = bool(
+            is_compact_pane
+            and hasattr(pane, "is_header_expanded")
+            and pane.is_header_expanded()
+        )
+        self.on_section_header_toggled(expanded)
         self.sync_header()
+
+    def on_section_header_toggled(self, expanded: bool) -> None:
+        """Adjusts the agent status banner spacing when the floating top bar opens or hides."""
+        is_compact = self.has_css_class("vscode-explorer-compact-header")
+        if hasattr(self, "robot_banner") and self.robot_banner:
+            if not is_compact:
+                self.robot_banner.set_margin_top(0)
+            else:
+                self.robot_banner.set_margin_top(49 if expanded else 14)
 
     def sync_header(self) -> None:
         """Pushes active workspace folder name to the single section pane header."""
@@ -107,7 +120,8 @@ class VSCodeExplorerView(Gtk.Box):
 
         # Workspace Title
         title_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        ico = KoraIconManager.get_folder_icon_image("workspace", is_open=True, pixel_size=15)
+        ico = SystemIconManager.get_folder_icon_image("workspace", is_open=True, pixel_size=15)
+        ico.add_css_class("vscode-folder-icon")
         cwd = getattr(self.engine, "cwd", os.getcwd())
         self.workspace_lbl = Gtk.Label(label=f"EXPLORER: {os.path.basename(cwd) or 'WORKSPACE'}")
         self.workspace_lbl.add_css_class("vscode-explorer-title")
@@ -120,21 +134,21 @@ class VSCodeExplorerView(Gtk.Box):
 
         # Action buttons: Copy, Cut, Paste, Refresh
         copy_btn = Gtk.Button(tooltip_text="Copy Selected File/Folder (Ctrl+C)")
-        copy_btn.set_child(KoraIconManager.get_action_icon_image("edit-copy", 14))
+        copy_btn.set_child(SystemIconManager.get_action_icon_image("edit-copy", 14))
         copy_btn.add_css_class("flat")
         copy_btn.add_css_class("vscode-explorer-icon-btn")
         copy_btn.connect("clicked", lambda _: self.copy_selected(cut=False))
         header.append(copy_btn)
 
         paste_btn = Gtk.Button(tooltip_text="Paste File/Folder (Ctrl+V)")
-        paste_btn.set_child(KoraIconManager.get_action_icon_image("edit-paste", 14))
+        paste_btn.set_child(SystemIconManager.get_action_icon_image("edit-paste", 14))
         paste_btn.add_css_class("flat")
         paste_btn.add_css_class("vscode-explorer-icon-btn")
         paste_btn.connect("clicked", lambda _: self.paste_from_clipboard())
         header.append(paste_btn)
 
         ref_btn = Gtk.Button(tooltip_text="Refresh File Tree")
-        ref_btn.set_child(KoraIconManager.get_action_icon_image("view-refresh", 14))
+        ref_btn.set_child(SystemIconManager.get_action_icon_image("view-refresh", 14))
         ref_btn.add_css_class("flat")
         ref_btn.add_css_class("vscode-explorer-icon-btn")
         ref_btn.connect("clicked", lambda _: self.rescan())
@@ -146,7 +160,8 @@ class VSCodeExplorerView(Gtk.Box):
         self.robot_banner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.robot_banner.add_css_class("vscode-robot-banner")
 
-        self.robot_ico = KoraIconManager.get_robot_icon_image(pixel_size=16)
+        self.robot_ico = SystemIconManager.get_agent_icon_image(pixel_size=15)
+        self.robot_ico.add_css_class("vscode-robot-icon")
         self.robot_lbl = Gtk.Label(label="Agent Idle • No active file checks")
         self.robot_lbl.add_css_class("vscode-robot-status")
         self.robot_lbl.set_ellipsize(Pango.EllipsizeMode.END)
@@ -644,7 +659,10 @@ class VSCodeExplorerView(Gtk.Box):
             chev.add_css_class("vscode-chev-icon")
             row.append(chev)
 
-            ico = KoraIconManager.get_folder_icon_image(d, is_open=is_expanded, pixel_size=16)
+            ico = SystemIconManager.get_folder_icon_image(d, is_open=is_expanded, pixel_size=15)
+            ico.add_css_class("vscode-folder-icon")
+            if is_active_dir or is_ancestor:
+                ico.add_css_class("vscode-icon-active")
             row.append(ico)
 
             lbl = Gtk.Label(label=d)
@@ -662,7 +680,9 @@ class VSCodeExplorerView(Gtk.Box):
             if is_ancestor:
                 bot_badge = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=3)
                 bot_badge.add_css_class("vscode-badge-robot-box")
-                bot_badge.append(KoraIconManager.get_robot_icon_image(pixel_size=13))
+                badge_ico = SystemIconManager.get_agent_icon_image(pixel_size=12)
+                badge_ico.add_css_class("vscode-badge-robot-icon")
+                bot_badge.append(badge_ico)
                 row.append(bot_badge)
 
             click = Gtk.GestureClick()
@@ -722,7 +742,10 @@ class VSCodeExplorerView(Gtk.Box):
                 else:
                     row.add_css_class("vscode-row-active-updating")
 
-            ico = KoraIconManager.get_file_icon_image(f, pixel_size=16)
+            ico = SystemIconManager.get_file_icon_image(f, pixel_size=15)
+            ico.add_css_class("vscode-file-icon")
+            if is_agent_active:
+                ico.add_css_class("vscode-icon-active")
             row.append(ico)
 
             lbl = Gtk.Label(label=f)
@@ -751,7 +774,9 @@ class VSCodeExplorerView(Gtk.Box):
 
                 bot_badge = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
                 bot_badge.add_css_class(act_badge_cls)
-                bot_badge.append(KoraIconManager.get_robot_icon_image(pixel_size=13))
+                badge_ico = SystemIconManager.get_agent_icon_image(pixel_size=12)
+                badge_ico.add_css_class("vscode-badge-robot-icon")
+                bot_badge.append(badge_ico)
                 bot_lbl = Gtk.Label(label=act_text)
                 bot_lbl.add_css_class("vscode-badge-robot-text")
                 bot_badge.append(bot_lbl)
@@ -816,7 +841,7 @@ class VSCodeExplorerView(Gtk.Box):
 
         rel = os.path.relpath(abs_p, cwd)
         fn = os.path.basename(abs_p)
-        self.robot_ico.set_from_file(KoraIconManager.get_robot_icon_path())
+        self.robot_ico.set_from_icon_name(SystemIconManager.get_agent_icon_name())
         self.robot_lbl.set_text(f"AI {action.capitalize()}: {rel or fn}")
         self.robot_banner.add_css_class("vscode-robot-banner-active")
 
@@ -871,7 +896,7 @@ class VSCodeExplorerView(Gtk.Box):
         self.agent_action = ""
         self.active_row_widget = None
         self.active_row_index = -1
-        self.robot_ico.set_from_file(KoraIconManager.get_robot_icon_path())
+        self.robot_ico.set_from_icon_name(SystemIconManager.get_agent_icon_name())
         edited_count = len(self.agent_edited_files)
         self.robot_lbl.set_text(f"Agent Idle • {edited_count} file(s) modified in session")
         self.robot_banner.remove_css_class("vscode-robot-banner-active")

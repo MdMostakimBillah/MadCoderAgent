@@ -21,6 +21,7 @@ Supports flexible 2D tiling via drag-and-drop AND 1-click presets:
 from __future__ import annotations
 
 import copy
+import math
 import os
 from typing import Any, Callable, Dict, List, Optional, Tuple
 import gi
@@ -244,8 +245,15 @@ class WorkspaceSectionPane(Gtk.Box):
         self.icon_name = icon_name
         self.layout_manager = layout_manager
         self.content_widget = content_widget
-        self._dnd_active = False
+        self._drag_active = False
+        self._drag_cancelled = False
+        self._drag_start_x = 0.0
+        self._drag_start_y = 0.0
         self._last_drop_zone = "right"
+        self._header_expanded = False
+        self._handle_dragging = False
+        self._handle_drag_start_y = 0.0
+        self._handle_drag_initial_expanded = False
 
         self.add_css_class("section-drag-pane")
         self.add_css_class(f"section-pane-{section_id}")
@@ -325,18 +333,53 @@ class WorkspaceSectionPane(Gtk.Box):
         if content_widget:
             self.content_box.append(content_widget)
 
-        # Float compact header as an overlay so it only occupies its own pill bounds
+        # Float compact header inside an auto-hiding top-center dock with a small pull handle
+        self._header_dock = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self._header_dock.add_css_class("section-header-dock")
+        self._header_dock.set_valign(Gtk.Align.START)
+        self._header_dock.set_halign(Gtk.Align.CENTER)
+        self._header_dock.set_hexpand(False)
+        self._header_dock.set_vexpand(False)
+
+        self._header_revealer = Gtk.Revealer()
+        self._header_revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_DOWN)
+        self._header_revealer.set_transition_duration(160)
+        self._header_revealer.set_reveal_child(False)
+        self._header_revealer.set_can_target(False)
+        self._header_revealer.set_halign(Gtk.Align.CENTER)
+        self._header_revealer.set_valign(Gtk.Align.START)
+        self._header_revealer.set_child(self.header)
+        self._header_dock.append(self._header_revealer)
+
+        self.pull_handle = Gtk.CenterBox()
+        self.pull_handle.add_css_class("section-pull-handle")
+        self.pull_handle.set_size_request(56, 11)
+        self.pull_handle.set_halign(Gtk.Align.CENTER)
+        self.pull_handle.set_valign(Gtk.Align.START)
+        self.pull_handle.set_hexpand(False)
+        self.pull_handle.set_tooltip_text("Grab and drag down to open bar")
+        self._set_widget_cursor(self.pull_handle, "grab")
+
+        self._pull_bar = Gtk.Box()
+        self._pull_bar.add_css_class("section-pull-bar")
+        self._pull_bar.set_size_request(24, 3)
+        self._pull_bar.set_halign(Gtk.Align.CENTER)
+        self._pull_bar.set_valign(Gtk.Align.CENTER)
+        self.pull_handle.set_center_widget(self._pull_bar)
+        self._header_dock.append(self.pull_handle)
+
         self._pane_overlay = Gtk.Overlay()
         self._pane_overlay.set_hexpand(True)
         self._pane_overlay.set_vexpand(True)
         self._pane_overlay.set_valign(Gtk.Align.FILL)
         self._pane_overlay.set_child(self.content_box)
-        self._pane_overlay.add_overlay(self.header)
+        self._pane_overlay.add_overlay(self._header_dock)
         self.append(self._pane_overlay)
 
-        # 3. Setup Drag and Drop Controllers
-        self._setup_dnd()
+        # 3. Setup Grab-and-Drag Handle & Pane Drag Gestures (no hover auto-open)
+        self._setup_header_pull_handle()
         self._setup_gesture_drag()
+        self.connect("notify::visible", self._on_pane_visible_changed)
 
     @staticmethod
     def _set_widget_cursor(widget: Gtk.Widget, cursor_name: str) -> None:
@@ -379,12 +422,13 @@ class WorkspaceSectionPane(Gtk.Box):
         icon_path: Optional[str] = None,
         status_text: str = "",
         is_writing: bool = False,
+        icon_name: Optional[str] = None,
     ) -> None:
         """Dynamically updates the section header with file name, icon, path, and agent status."""
         if icon_path and os.path.exists(icon_path):
             self.icon_img.set_from_file(icon_path)
         else:
-            self.icon_img.set_from_icon_name(self.icon_name)
+            self.icon_img.set_from_icon_name(icon_name or self.icon_name)
 
         display_name = filename if filename else self.title
         self.title_lbl.set_text(display_name)
@@ -415,120 +459,181 @@ class WorkspaceSectionPane(Gtk.Box):
         if side in ("left", "right", "top", "bottom"):
             self.add_css_class(f"drop-indicator-{side}")
 
+    def _on_pane_visible_changed(self, *_args) -> None:
+        if not self.get_visible() and self._header_expanded:
+            self.set_header_expanded(False, animate=False)
+
+    def is_header_expanded(self) -> bool:
+        """Returns True when the top dragging bar is currently revealed."""
+        return bool(self._header_expanded)
+
+    def set_header_expanded(self, expanded: bool, pinned: bool = False, animate: bool = True) -> None:
+        """Shows or hides the top dragging bar while keeping the small pull handle accessible."""
+        expanded = bool(expanded)
+        self._header_expanded = expanded
+
+        if hasattr(self, "_header_revealer") and self._header_revealer:
+            self._header_revealer.set_transition_duration(160 if animate else 0)
+            self._header_revealer.set_reveal_child(expanded)
+            self._header_revealer.set_can_target(expanded)
+
+        if hasattr(self, "pull_handle") and self.pull_handle:
+            if expanded:
+                self.pull_handle.add_css_class("section-pull-handle-open")
+                self.pull_handle.set_size_request(44, 8)
+                self.pull_handle.set_tooltip_text("Grab and drag up (or click) to hide bar")
+            else:
+                self.pull_handle.remove_css_class("section-pull-handle-open")
+                self.pull_handle.set_size_request(56, 11)
+                self.pull_handle.set_tooltip_text("Grab and drag down to open bar")
+
+        if self.content_widget and hasattr(self.content_widget, "on_section_header_toggled"):
+            try:
+                self.content_widget.on_section_header_toggled(expanded)
+            except Exception:
+                pass
+
+    def _setup_header_pull_handle(self) -> None:
+        """Opens the top dragging bar only on grab-and-drag-down; drag up or click when open hides it."""
+        self.handle_drag = Gtk.GestureDrag.new()
+        self.handle_drag.set_button(Gdk.BUTTON_PRIMARY)
+
+        def _on_handle_drag_begin(gesture, _start_x, start_y):
+            self._handle_dragging = True
+            self._handle_drag_start_y = float(start_y)
+            self._handle_drag_initial_expanded = bool(self._header_expanded)
+            self._set_widget_cursor(self.pull_handle, "grabbing")
+            gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+
+        def _on_handle_drag_update(_gesture, _offset_x, offset_y):
+            if not self._handle_drag_initial_expanded:
+                if not self._header_expanded and float(offset_y) >= 6.0:
+                    self.set_header_expanded(True)
+            else:
+                if self._header_expanded and float(offset_y) <= -8.0:
+                    self.set_header_expanded(False)
+
+        def _on_handle_drag_end(_gesture, offset_x, offset_y):
+            self._handle_dragging = False
+            self._set_widget_cursor(self.pull_handle, "grab")
+            dist2 = float(offset_x) * float(offset_x) + float(offset_y) * float(offset_y)
+            if dist2 < 25.0 and self._handle_drag_initial_expanded and self._header_expanded:
+                self.set_header_expanded(False)
+
+        def _on_handle_drag_cancel(_gesture, _seq):
+            self._handle_dragging = False
+            self._set_widget_cursor(self.pull_handle, "grab")
+
+        self.handle_drag.connect("drag-begin", _on_handle_drag_begin)
+        self.handle_drag.connect("drag-update", _on_handle_drag_update)
+        self.handle_drag.connect("drag-end", _on_handle_drag_end)
+        self.handle_drag.connect("cancel", _on_handle_drag_cancel)
+        self.pull_handle.add_controller(self.handle_drag)
+
+    def _finish_drag_ui(self) -> None:
+        self._drag_active = False
+        self.remove_css_class("section-is-dragging")
+        self._set_widget_cursor(self.grip, "grab")
+        if self.header.has_css_class("section-drag-header-compact"):
+            self._set_widget_cursor(self.header, "grab")
+        if hasattr(self.layout_manager, "overlay") and self.layout_manager.overlay:
+            try:
+                self.layout_manager.overlay.set_cursor(None)
+            except Exception:
+                pass
+
+    def cancel_active_drag(self) -> None:
+        """Cancels an in-progress header drag without committing a layout drop."""
+        self._drag_cancelled = True
+        self._finish_drag_ui()
+        if hasattr(self, "gesture_drag") and self.gesture_drag:
+            try:
+                self.gesture_drag.reset()
+            except Exception:
+                pass
+
+    def _header_point_to_overlay(self, lx: float, ly: float) -> Tuple[float, float]:
+        overlay = getattr(self.layout_manager, "overlay", None)
+        if overlay is not None:
+            try:
+                pt_in = Graphene.Point()
+                pt_in.init(float(lx), float(ly))
+                ok, pt = self.header.compute_point(overlay, pt_in)
+                if ok:
+                    return float(pt.x), float(pt.y)
+            except Exception:
+                pass
+            try:
+                ok_b, rect = self.compute_bounds(overlay)
+                if ok_b:
+                    return float(rect.origin.x) + float(lx), float(rect.origin.y) + float(ly)
+            except Exception:
+                pass
+        return float(lx), float(ly)
+
     # ---------------------------------------------------------------------------
-    # Drag & Drop Implementation (Gtk.DragSource + Gtk.DropTarget)
-    # ---------------------------------------------------------------------------
-    def _setup_dnd(self) -> None:
-        self.drag_source = Gtk.DragSource.new()
-        self.drag_source.set_actions(Gdk.DragAction.MOVE)
-
-        def _on_prepare(src, x, y):
-            if self._is_hit_on_button(self.header, x, y):
-                return None
-            val = GObject.Value(GObject.TYPE_STRING, self.section_id)
-            return Gdk.ContentProvider.new_for_value(val)
-
-        def _on_drag_begin(src, drag):
-            self._dnd_active = True
-            self.layout_manager.set_active_drag_source(self.section_id)
-            self.add_css_class("section-is-dragging")
-            self._set_widget_cursor(self.grip, "grabbing")
-            if self.header.has_css_class("section-drag-header-compact"):
-                self._set_widget_cursor(self.header, "grabbing")
-
-        def _on_drag_end(src, drag, delete_data):
-            self._dnd_active = False
-            self.layout_manager.set_active_drag_source(None)
-            self.remove_css_class("section-is-dragging")
-            self.layout_manager.clear_all_drop_indicators()
-            self._set_widget_cursor(self.grip, "grab")
-            if self.header.has_css_class("section-drag-header-compact"):
-                self._set_widget_cursor(self.header, "grab")
-
-        self.drag_source.connect("prepare", _on_prepare)
-        self.drag_source.connect("drag-begin", _on_drag_begin)
-        self.drag_source.connect("drag-end", _on_drag_end)
-        self.header.add_controller(self.drag_source)
-
-        self.drop_target = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.MOVE)
-
-        def _on_enter(target, x, y):
-            return Gdk.DragAction.MOVE
-
-        def _on_motion(target, x, y):
-            src_id = self.layout_manager.active_drag_source
-            zone, label, rect = self.layout_manager.classify_drop(self, x, y, src_id=src_id)
-            self._last_drop_zone = zone
-            if src_id == self.section_id and not zone.startswith("root_"):
-                self._set_border_indicator(None)
-                self.layout_manager.hide_drop_preview()
-                return Gdk.DragAction.MOVE
-
-            border_side = zone[5:] if zone.startswith("root_") else zone
-            self._set_border_indicator(border_side)
-            self.layout_manager.show_drop_preview(label, *rect)
-            return Gdk.DragAction.MOVE
-
-        def _on_leave(target):
-            self._set_border_indicator(None)
-            self.layout_manager.hide_drop_preview()
-
-        def _on_drop(target, value, x, y):
-            self.layout_manager.clear_all_drop_indicators()
-            src_id = str(value)
-            zone, _, _ = self.layout_manager.classify_drop(self, x, y, src_id=src_id)
-            if not src_id:
-                return False
-            if src_id == self.section_id and not zone.startswith("root_"):
-                return False
-            return self.layout_manager.drop_section(src_id, self.section_id, zone)
-
-        self.drop_target.connect("enter", _on_enter)
-        self.drop_target.connect("motion", _on_motion)
-        self.drop_target.connect("leave", _on_leave)
-        self.drop_target.connect("drop", _on_drop)
-        self.add_controller(self.drop_target)
-
-    # ---------------------------------------------------------------------------
-    # Mouse Drag Gesture Fallback (Gtk.GestureDrag)
+    # Unified Mouse / Touch Drag Implementation (Gtk.GestureDrag)
     # ---------------------------------------------------------------------------
     def _setup_gesture_drag(self) -> None:
         self.gesture_drag = Gtk.GestureDrag.new()
         self.gesture_drag.set_button(Gdk.BUTTON_PRIMARY)
+        self.gesture_drag.set_propagation_phase(Gtk.PropagationPhase.BUBBLE)
 
         def _on_drag_begin(gesture, start_x, start_y):
             if self._is_hit_on_button(self.header, start_x, start_y):
                 gesture.set_state(Gtk.EventSequenceState.DENIED)
                 return
-            self.add_css_class("section-is-dragging")
+            self._drag_active = False
+            self._drag_cancelled = False
+            self._drag_start_x = float(start_x)
+            self._drag_start_y = float(start_y)
+            gesture.set_state(Gtk.EventSequenceState.CLAIMED)
 
         def _on_drag_update(gesture, offset_x, offset_y):
-            if self._dnd_active:
+            if self._drag_cancelled:
                 return
-            if abs(offset_y) > abs(offset_x) and abs(offset_y) > 60:
-                self._set_border_indicator("bottom" if offset_y > 0 else "top")
-            elif offset_x > 60:
-                self._set_border_indicator("right")
-            elif offset_x < -60:
-                self._set_border_indicator("left")
-            else:
-                self._set_border_indicator(None)
+            if not self._drag_active:
+                if (offset_x * offset_x + offset_y * offset_y) < 64.0:
+                    return
+                self._drag_active = True
+                self.layout_manager.set_active_drag_source(self.section_id)
+                self.add_css_class("section-is-dragging")
+                self._set_widget_cursor(self.grip, "grabbing")
+                if self.header.has_css_class("section-drag-header-compact"):
+                    self._set_widget_cursor(self.header, "grabbing")
+                if hasattr(self.layout_manager, "overlay") and self.layout_manager.overlay:
+                    self._set_widget_cursor(self.layout_manager.overlay, "grabbing")
+
+            wx, wy = self._header_point_to_overlay(
+                self._drag_start_x + float(offset_x),
+                self._drag_start_y + float(offset_y),
+            )
+            self.layout_manager.update_drag_hover(self, wx, wy)
+
+        def _on_drag_cancel(gesture, _sequence):
+            self._drag_cancelled = True
+            self._finish_drag_ui()
+            self.layout_manager.set_active_drag_source(None)
+            self.layout_manager.clear_all_drop_indicators()
 
         def _on_drag_end(gesture, offset_x, offset_y):
-            self.remove_css_class("section-is-dragging")
-            self._set_border_indicator(None)
-            if self._dnd_active:
-                return
-            if abs(offset_y) > abs(offset_x) and abs(offset_y) > 75:
-                zone = "root_bottom" if offset_y > 0 else "root_top"
-                self.layout_manager.drop_section(self.section_id, self.section_id, zone)
-            elif offset_x > 75:
-                self.layout_manager.shift_section(self.section_id, 1)
-            elif offset_x < -75:
-                self.layout_manager.shift_section(self.section_id, -1)
+            should_drop = self._drag_active and not self._drag_cancelled
+            wx, wy = (0.0, 0.0)
+            if should_drop:
+                wx, wy = self._header_point_to_overlay(
+                    self._drag_start_x + float(offset_x),
+                    self._drag_start_y + float(offset_y),
+                )
+            self._finish_drag_ui()
+            self._drag_cancelled = False
+            self.layout_manager.set_active_drag_source(None)
+            self.layout_manager.clear_all_drop_indicators()
+            if should_drop:
+                self.layout_manager.finish_drag_drop(self, wx, wy)
 
         self.gesture_drag.connect("drag-begin", _on_drag_begin)
         self.gesture_drag.connect("drag-update", _on_drag_update)
+        self.gesture_drag.connect("cancel", _on_drag_cancel)
         self.gesture_drag.connect("drag-end", _on_drag_end)
         self.header.add_controller(self.gesture_drag)
 
@@ -545,6 +650,9 @@ class WorkspaceLayoutManager(GObject.Object):
         self.on_layout_changed = on_layout_changed
         self.active_drag_source: Optional[str] = None
         self._rebuilding = False
+        self._save_timer_id: Optional[int] = None
+        self._preview_rect: Tuple[int, int, int, int] = (0, 0, 80, 80)
+        self._ghost_pos: Tuple[int, int] = (0, 0)
 
         saved_layout = settings_manager.get_workspace_layout()
         default_order = list(DEFAULT_SECTION_ORDER)
@@ -594,8 +702,8 @@ class WorkspaceLayoutManager(GObject.Object):
         # Floating drop preview overlay (visualizes exact landing region)
         self.drop_preview_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.drop_preview_box.add_css_class("drop-preview-overlay")
-        self.drop_preview_box.set_halign(Gtk.Align.START)
-        self.drop_preview_box.set_valign(Gtk.Align.START)
+        self.drop_preview_box.set_halign(Gtk.Align.FILL)
+        self.drop_preview_box.set_valign(Gtk.Align.FILL)
         self.drop_preview_box.set_can_target(False)
         self.drop_preview_box.set_visible(False)
 
@@ -607,7 +715,23 @@ class WorkspaceLayoutManager(GObject.Object):
         self.drop_preview_label.set_vexpand(True)
         self.drop_preview_box.append(self.drop_preview_label)
 
-        # Overlay wrapper allowing floating widgets (PiP card + drop preview) across the workspace
+        # Floating cursor drag pill (tracks pointer smoothly across all panes & separators)
+        self.drag_ghost_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.drag_ghost_box.add_css_class("drag-ghost-pill")
+        self.drag_ghost_box.set_halign(Gtk.Align.FILL)
+        self.drag_ghost_box.set_valign(Gtk.Align.FILL)
+        self.drag_ghost_box.set_can_target(False)
+        self.drag_ghost_box.set_visible(False)
+
+        self.drag_ghost_icon = Gtk.Image.new_from_icon_name("view-grid-symbolic")
+        self.drag_ghost_icon.set_pixel_size(14)
+        self.drag_ghost_box.append(self.drag_ghost_icon)
+
+        self.drag_ghost_label = Gtk.Label(label="")
+        self.drag_ghost_label.add_css_class("section-drag-title")
+        self.drag_ghost_box.append(self.drag_ghost_label)
+
+        # Overlay wrapper allowing floating widgets (PiP card + drop preview + drag ghost)
         self.overlay = Gtk.Overlay()
         self.overlay.set_hexpand(True)
         self.overlay.set_vexpand(True)
@@ -615,6 +739,65 @@ class WorkspaceLayoutManager(GObject.Object):
         self.overlay.set_margin_bottom(0)
         self.overlay.set_child(self.paned_outer)
         self.overlay.add_overlay(self.drop_preview_box)
+        self.overlay.add_overlay(self.drag_ghost_box)
+        self.overlay.connect("get-child-position", self._on_overlay_get_child_position)
+
+        key_ctrl = Gtk.EventControllerKey.new()
+        key_ctrl.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        key_ctrl.connect("key-pressed", self._on_overlay_key_pressed)
+        self.overlay.add_controller(key_ctrl)
+
+    def _on_overlay_key_pressed(self, _ctrl, keyval: int, _keycode: int, _state) -> bool:
+        if keyval == Gdk.KEY_Escape and self.active_drag_source:
+            self.cancel_active_drag()
+            return True
+        return False
+
+    def cancel_active_drag(self) -> None:
+        """Cancels any active pane drag and clears all visual guides."""
+        src_id = self.active_drag_source
+        self.active_drag_source = None
+        if src_id and src_id in self.sections:
+            self.sections[src_id].cancel_active_drag()
+        self.clear_all_drop_indicators()
+
+    def _on_overlay_get_child_position(
+        self,
+        overlay: Gtk.Overlay,
+        widget: Gtk.Widget,
+        allocation: Gdk.Rectangle,
+    ) -> bool:
+        if widget is self.drop_preview_box:
+            ow = max(40, overlay.get_width())
+            oh = max(40, overlay.get_height())
+            x, y, w, h = self._preview_rect
+            w = max(40, min(int(w), ow))
+            h = max(40, min(int(h), oh))
+            x = max(0, min(int(x), max(0, ow - w)))
+            y = max(0, min(int(y), max(0, oh - h)))
+            allocation.x = x
+            allocation.y = y
+            allocation.width = w
+            allocation.height = h
+            return True
+
+        if widget is self.drag_ghost_box:
+            ow = max(40, overlay.get_width())
+            oh = max(40, overlay.get_height())
+            min_w, nat_w, _, _ = widget.measure(Gtk.Orientation.HORIZONTAL, -1)
+            min_h, nat_h, _, _ = widget.measure(Gtk.Orientation.VERTICAL, -1)
+            w = max(60, min(max(min_w, nat_w), ow))
+            h = max(24, min(max(min_h, nat_h), oh))
+            px, py = self._ghost_pos
+            gx = max(4, min(int(round(px - w / 2.0)), max(4, ow - w - 4)))
+            gy = max(4, min(int(round(py + 14.0)), max(4, oh - h - 4)))
+            allocation.x = gx
+            allocation.y = gy
+            allocation.width = w
+            allocation.height = h
+            return True
+
+        return False
 
     @property
     def widget(self) -> Gtk.Widget:
@@ -625,14 +808,34 @@ class WorkspaceLayoutManager(GObject.Object):
         self.active_drag_source = section_id
 
     def show_drop_preview(self, label: str, x: int, y: int, width: int, height: int) -> None:
-        self.drop_preview_label.set_text(label)
-        self.drop_preview_box.set_margin_start(max(0, x))
-        self.drop_preview_box.set_margin_top(max(0, y))
-        self.drop_preview_box.set_size_request(max(40, width), max(40, height))
-        self.drop_preview_box.set_visible(True)
+        rect = (max(0, int(x)), max(0, int(y)), max(40, int(width)), max(40, int(height)))
+        changed = (rect != self._preview_rect) or (self.drop_preview_label.get_text() != label)
+        if self.drop_preview_label.get_text() != label:
+            self.drop_preview_label.set_text(label)
+        self._preview_rect = rect
+        if not self.drop_preview_box.get_visible():
+            self.drop_preview_box.set_visible(True)
+            changed = True
+        if changed:
+            self.overlay.queue_allocate()
 
     def hide_drop_preview(self) -> None:
-        self.drop_preview_box.set_visible(False)
+        if self.drop_preview_box.get_visible():
+            self.drop_preview_box.set_visible(False)
+
+    def show_drag_ghost(self, title: str, icon_name: str, wx: float, wy: float) -> None:
+        if self.drag_ghost_label.get_text() != title:
+            self.drag_ghost_label.set_text(title)
+        if icon_name:
+            self.drag_ghost_icon.set_from_icon_name(icon_name)
+        self._ghost_pos = (int(round(wx)), int(round(wy)))
+        if not self.drag_ghost_box.get_visible():
+            self.drag_ghost_box.set_visible(True)
+        self.overlay.queue_allocate()
+
+    def hide_drag_ghost(self) -> None:
+        if self.drag_ghost_box.get_visible():
+            self.drag_ghost_box.set_visible(False)
 
     def register_section(
         self,
@@ -719,11 +922,13 @@ class WorkspaceLayoutManager(GObject.Object):
                 self.paned_outer.set_end_child(self.paned_inner)
 
             self._sync_paned_visibility()
-
-            self.paned_outer.set_position(self.pos_0)
-            self.paned_inner.set_position(self.pos_1)
+            self._apply_ratio_positions()
         finally:
             self._rebuilding = False
+
+        if self._save_timer_id:
+            GLib.source_remove(self._save_timer_id)
+            self._save_timer_id = None
 
         settings_manager.save_workspace_layout(
             section_order=self.order,
@@ -785,11 +990,12 @@ class WorkspaceLayoutManager(GObject.Object):
             pass
 
         visible_cnt = self._compute_visible_pane_count()
-        edge_margin = max(24.0, min(46.0, 0.14 * min(root_w, root_h)))
+        top_edge = 10.0
+        edge_margin = max(14.0, min(22.0, 0.04 * min(root_w, root_h)))
 
         # Outer workspace edges -> Full-Width top/bottom or Full-Height left/right
         if visible_cnt >= 2:
-            if wy <= edge_margin:
+            if wy <= top_edge:
                 return "root_top", "Top · Full Width", (4, 4, max(80, root_w - 8), max(80, root_h // 2 - 6))
             if wy >= root_h - edge_margin:
                 bh = max(80, root_h // 2 - 6)
@@ -825,42 +1031,135 @@ class WorkspaceLayoutManager(GObject.Object):
         rw = max(60, w // 2 - 6)
         return "right", f"Right of {target_pane.title}", (ix + max(4, w - rw - 4), iy + 4, rw, max(60, h - 8))
 
-    def drop_section(self, src_id: str, target_id: str, position: str) -> bool:
-        """Applies a 2D drop operation (`left`, `right`, `top`, `bottom`, or `root_*`)."""
+    def _compute_next_tree(self, src_id: str, target_id: str, position: str) -> Optional[Dict[str, Any]]:
         if src_id not in DEFAULT_SECTION_ORDER:
-            return False
+            return None
 
         if position.startswith("root_"):
             remaining = remove_leaf_from_tree(self.layout_tree, src_id)
             if remaining is None:
-                return False
+                return None
             if position == "root_top":
-                self.layout_tree = _split("v", src_id, remaining)
-            elif position == "root_bottom":
-                self.layout_tree = _split("v", remaining, src_id)
-            elif position == "root_left":
-                self.layout_tree = _split("h", src_id, remaining)
-            elif position == "root_right":
-                self.layout_tree = _split("h", remaining, src_id)
-            else:
-                return False
-            self.order = flatten_tree_leaves(self.layout_tree)
-            self.ratio_0, self.ratio_1 = self._default_ratios_for_tree()
-            self.rebuild_layout()
-            return True
+                return _split("v", src_id, remaining)
+            if position == "root_bottom":
+                return _split("v", remaining, src_id)
+            if position == "root_left":
+                return _split("h", src_id, remaining)
+            if position == "root_right":
+                return _split("h", remaining, src_id)
+            return None
 
         if target_id not in DEFAULT_SECTION_ORDER or src_id == target_id:
-            return False
+            return None
         if position not in ("left", "right", "top", "bottom"):
             position = "right"
 
         trimmed = remove_leaf_from_tree(self.layout_tree, src_id)
         if trimmed is None:
-            return False
-        self.layout_tree = normalize_layout_tree(
+            return None
+        return normalize_layout_tree(
             insert_leaf_relative(trimmed, src_id, target_id, position),
             fallback_order=self.order,
         )
+
+    def would_drop_change_layout(self, src_id: str, target_id: str, position: str) -> bool:
+        """Returns True if dropping `src_id` onto `target_id` at `position` changes the split tree."""
+        next_tree = self._compute_next_tree(src_id, target_id, position)
+        return next_tree is not None and next_tree != self.layout_tree
+
+    def find_pane_at_overlay_point(
+        self,
+        wx: float,
+        wy: float,
+    ) -> Tuple[Optional[WorkspaceSectionPane], float, float]:
+        """Resolves a workspace-overlay pointer coordinate to the hovered (or nearest) visible pane."""
+        root_w = max(1, self.overlay.get_width())
+        root_h = max(1, self.overlay.get_height())
+        cx = max(0.0, min(float(root_w - 1), float(wx)))
+        cy = max(0.0, min(float(root_h - 1), float(wy)))
+
+        best_pane: Optional[WorkspaceSectionPane] = None
+        best_local = (0.0, 0.0)
+        best_dist2 = math.inf
+
+        for pane in self.sections.values():
+            if not pane.get_visible():
+                continue
+            try:
+                ok, rect = pane.compute_bounds(self.overlay)
+            except Exception:
+                ok = False
+                rect = None
+            if not ok or rect is None:
+                continue
+
+            px = float(rect.origin.x)
+            py = float(rect.origin.y)
+            pw = max(1.0, float(rect.size.width))
+            ph = max(1.0, float(rect.size.height))
+
+            if px <= cx <= px + pw and py <= cy <= py + ph:
+                return pane, cx - px, cy - py
+
+            dx = max(px - cx, 0.0, cx - (px + pw))
+            dy = max(py - cy, 0.0, cy - (py + ph))
+            dist2 = dx * dx + dy * dy
+            if dist2 < best_dist2:
+                best_dist2 = dist2
+                best_pane = pane
+                best_local = (
+                    max(0.0, min(pw, cx - px)),
+                    max(0.0, min(ph, cy - py)),
+                )
+
+        if best_pane is not None:
+            return best_pane, best_local[0], best_local[1]
+        return None, 0.0, 0.0
+
+    def update_drag_hover(self, src_pane: WorkspaceSectionPane, wx: float, wy: float) -> None:
+        """Updates floating ghost pill, border indicator, and drop preview during pointer drag."""
+        root_w = max(1, self.overlay.get_width())
+        root_h = max(1, self.overlay.get_height())
+        cx = max(0.0, min(float(root_w - 1), float(wx)))
+        cy = max(0.0, min(float(root_h - 1), float(wy)))
+
+        self.show_drag_ghost(src_pane.title, src_pane.icon_name, cx, cy)
+        target_pane, local_x, local_y = self.find_pane_at_overlay_point(cx, cy)
+        if target_pane is None:
+            self.hide_drop_preview()
+            for p in self.sections.values():
+                p._set_border_indicator(None)
+            return
+
+        zone, label, rect = self.classify_drop(target_pane, local_x, local_y, src_id=src_pane.section_id)
+        target_pane._last_drop_zone = zone
+        if not self.would_drop_change_layout(src_pane.section_id, target_pane.section_id, zone):
+            self.hide_drop_preview()
+            for p in self.sections.values():
+                p._set_border_indicator(None)
+            return
+
+        border_side = zone[5:] if zone.startswith("root_") else zone
+        for p in self.sections.values():
+            p._set_border_indicator(border_side if p is target_pane else None)
+        self.show_drop_preview(label, *rect)
+
+    def finish_drag_drop(self, src_pane: WorkspaceSectionPane, wx: float, wy: float) -> bool:
+        """Commits the drop resolved at `(wx, wy)` in overlay coordinates."""
+        target_pane, local_x, local_y = self.find_pane_at_overlay_point(wx, wy)
+        if target_pane is None:
+            return False
+        zone, _, _ = self.classify_drop(target_pane, local_x, local_y, src_id=src_pane.section_id)
+        if not self.would_drop_change_layout(src_pane.section_id, target_pane.section_id, zone):
+            return False
+        return self.drop_section(src_pane.section_id, target_pane.section_id, zone)
+
+    def drop_section(self, src_id: str, target_id: str, position: str) -> bool:
+        """Applies a 2D drop operation (`left`, `right`, `top`, `bottom`, or `root_*`)."""
+        next_tree = self._compute_next_tree(src_id, target_id, position)
+        if next_tree is None:
+            return False
+        self.layout_tree = next_tree
         self.order = flatten_tree_leaves(self.layout_tree)
         self.ratio_0, self.ratio_1 = self._default_ratios_for_tree()
         self.rebuild_layout()
@@ -931,26 +1230,43 @@ class WorkspaceLayoutManager(GObject.Object):
     def _paned_span(self, paned: Gtk.Paned) -> int:
         return paned.get_height() if paned.get_orientation() == Gtk.Orientation.VERTICAL else paned.get_width()
 
+    def _apply_ratio_positions(self) -> None:
+        span0 = self._paned_span(self.paned_outer)
+        if span0 > 80:
+            p0 = max(100, min(span0 - 100, int(round(self.ratio_0 * span0))))
+            self.pos_0 = p0
+        else:
+            p0 = self.pos_0
+        self.paned_outer.set_position(p0)
+
+        o_root = self.paned_outer.get_orientation()
+        o_inner = self.paned_inner.get_orientation()
+        if span0 > 80:
+            if o_root == o_inner:
+                c0_is_split = self.paned_outer.get_start_child() is self.paned_inner
+                span1 = p0 if c0_is_split else max(0, span0 - p0)
+            else:
+                span1 = (
+                    self.paned_outer.get_height()
+                    if o_inner == Gtk.Orientation.VERTICAL
+                    else self.paned_outer.get_width()
+                )
+        else:
+            span1 = self._paned_span(self.paned_inner)
+
+        if span1 > 80:
+            p1 = max(100, min(span1 - 100, int(round(self.ratio_1 * span1))))
+            self.pos_1 = p1
+        else:
+            p1 = self.pos_1
+        self.paned_inner.set_position(p1)
+
     def _restore_positions(self) -> bool:
         if len(self.sections) < 3:
             return False
         self._rebuilding = True
         try:
-            span0 = self._paned_span(self.paned_outer)
-            if span0 > 80:
-                p0 = max(100, min(span0 - 100, int(round(self.ratio_0 * span0))))
-                self.pos_0 = p0
-            else:
-                p0 = self.pos_0
-            self.paned_outer.set_position(p0)
-
-            span1 = self._paned_span(self.paned_inner)
-            if span1 > 80:
-                p1 = max(100, min(span1 - 100, int(round(self.ratio_1 * span1))))
-                self.pos_1 = p1
-            else:
-                p1 = self.pos_1
-            self.paned_inner.set_position(p1)
+            self._apply_ratio_positions()
         finally:
             self._rebuilding = False
         return False
@@ -962,11 +1278,24 @@ class WorkspaceLayoutManager(GObject.Object):
         return False
 
     def clear_all_drop_indicators(self) -> None:
-        """Clears drag/drop highlights and preview overlay from all registered section panes."""
+        """Clears drag/drop highlights, ghost pill, and preview overlay from all panes."""
         self.hide_drop_preview()
+        self.hide_drag_ghost()
         for pane in self.sections.values():
             pane._set_border_indicator(None)
             pane.remove_css_class("section-is-dragging")
+
+    def _flush_debounced_save(self) -> bool:
+        self._save_timer_id = None
+        settings_manager.save_workspace_layout(
+            section_order=self.order,
+            pos_0=self.pos_0,
+            pos_1=self.pos_1,
+            layout_tree=self.layout_tree,
+            ratio_0=self.ratio_0,
+            ratio_1=self.ratio_1,
+        )
+        return False
 
     def _on_paned_pos_changed(self, paned: Gtk.Paned, _) -> None:
         """Persists splitter positions and ratios when dragged by user."""
@@ -989,11 +1318,6 @@ class WorkspaceLayoutManager(GObject.Object):
         elif paned == self.paned_inner:
             self.pos_1 = pos
             self.ratio_1 = ratio
-        settings_manager.save_workspace_layout(
-            section_order=self.order,
-            pos_0=self.pos_0,
-            pos_1=self.pos_1,
-            layout_tree=self.layout_tree,
-            ratio_0=self.ratio_0,
-            ratio_1=self.ratio_1,
-        )
+        if self._save_timer_id:
+            GLib.source_remove(self._save_timer_id)
+        self._save_timer_id = GLib.timeout_add(250, self._flush_debounced_save)

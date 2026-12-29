@@ -400,10 +400,29 @@ class GitHubUpdater:
     def apply_update(self, timeout: float = 30.0, sync_deps: bool = True, remote_sha: str = "") -> Dict[str, Any]:
         """Downloads and applies the latest update from GitHub without touching user config/secrets."""
         old_req_hash = _file_sha256(self.base_dir / "requirements.txt")
+        settings_path = self.base_dir / ".agent_settings.json"
+        settings_snapshot: Optional[bytes] = None
+        if settings_path.exists() and settings_path.is_file():
+            try:
+                settings_snapshot = settings_path.read_bytes()
+            except Exception:
+                settings_snapshot = None
+
         if self.has_git_repo():
             res = self._apply_git_update(timeout=timeout)
         else:
             res = self._apply_archive_update(timeout=timeout, remote_sha=remote_sha)
+
+        if settings_snapshot is not None:
+            try:
+                cur_bytes = settings_path.read_bytes() if settings_path.exists() else None
+                if cur_bytes != settings_snapshot:
+                    tmp = tempfile.NamedTemporaryFile(dir=settings_path.parent, delete=False)
+                    tmp.write(settings_snapshot)
+                    tmp.close()
+                    os.replace(tmp.name, settings_path)
+            except Exception:
+                pass
 
         if res.get("updated"):
             _chmod_executables(self.base_dir)

@@ -87,7 +87,7 @@ from core.autodev import (
     needs_autonomous_browser_workflow,
 )
 from core.decorators import safe_call, measure_time, debounce, glib_idle, ttl_cache
-from core.icons import KoraIconManager
+from core.icons import KoraIconManager, SystemIconManager
 from core.tasks import TelegramTaskManager, task_manager
 from core.telegram_service import TelegramService, telegram_service
 from core.accounts import AntigravityAccountManager
@@ -3494,6 +3494,7 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
                 kill_process_safely(tab.active_process)
             tab.cleanup_timers()
         self.engine.save_state()
+        settings_manager.save()
         return False
 
 
@@ -3509,6 +3510,7 @@ class SystemAssistantApp(Adw.Application):
     def do_startup(self):
         Adw.Application.do_startup(self)
         load_custom_css()
+        SystemIconManager.init_theme()
         KoraIconManager.init_theme()
 
     def do_activate(self):

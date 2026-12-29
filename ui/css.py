@@ -2853,6 +2853,57 @@ button.voice-btn-active:hover {
     color: #d7e1f0;
 }
 
+.vscode-folder-icon {
+    color: #9bb7d4;
+}
+
+.vscode-file-icon {
+    color: #9ca3af;
+}
+
+.vscode-tree-row:hover .vscode-folder-icon,
+.vscode-row-selected .vscode-folder-icon {
+    color: #c5dcf3;
+}
+
+.vscode-tree-row:hover .vscode-file-icon,
+.vscode-row-selected .vscode-file-icon {
+    color: #ededed;
+}
+
+.vscode-folder-active-ancestor .vscode-folder-icon,
+.vscode-row-active-agent .vscode-folder-icon,
+.vscode-row-active-agent .vscode-file-icon,
+.vscode-icon-active {
+    color: #ffffff;
+}
+
+.vscode-row-active-checking .vscode-icon-active {
+    color: #5b9bd5;
+}
+
+.vscode-row-active-updating .vscode-icon-active,
+.vscode-row-active-editing .vscode-icon-active {
+    color: #d0a557;
+}
+
+.vscode-row-active-writing .vscode-icon-active,
+.vscode-row-active-creating .vscode-icon-active {
+    color: #54d19b;
+}
+
+.vscode-robot-icon {
+    color: #a1a1aa;
+}
+
+.vscode-robot-banner-active .vscode-robot-icon {
+    color: #d0a557;
+}
+
+.vscode-badge-robot-icon {
+    color: inherit;
+}
+
 .vscode-badge-mod {
     background-color: rgba(224, 185, 104, 0.22);
     color: #e0b968;
@@ -3632,6 +3683,51 @@ button.pip-stop-btn:hover,
     box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.04), 0 4px 12px rgba(0, 0, 0, 0.42);
 }
 
+.section-header-dock {
+    background: transparent;
+}
+
+.section-pull-handle {
+    min-width: 44px;
+    min-height: 6px;
+    padding: 2px 6px;
+    margin-top: 0px;
+    background-color: rgba(24, 24, 28, 0.90);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-top: none;
+    border-radius: 0px 0px 8px 8px;
+    box-shadow: 0 3px 8px rgba(0, 0, 0, 0.36);
+    transition: background-color 140ms ease, border-color 140ms ease, min-width 140ms ease;
+}
+
+.section-pull-handle:hover {
+    background-color: rgba(34, 34, 40, 0.96);
+    border-color: rgba(121, 183, 238, 0.45);
+}
+
+.section-pull-handle.section-pull-handle-open {
+    min-width: 36px;
+    min-height: 4px;
+    padding: 2px 5px;
+    margin-top: 3px;
+    border-top: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 999px;
+}
+
+.section-pull-bar {
+    min-width: 24px;
+    min-height: 3px;
+    border-radius: 999px;
+    background-color: rgba(237, 237, 237, 0.36);
+    transition: background-color 140ms ease, min-width 140ms ease;
+}
+
+.section-pull-handle:hover .section-pull-bar,
+.section-pull-handle.section-pull-handle-open .section-pull-bar {
+    background-color: #79b7ee;
+    min-width: 28px;
+}
+
 .section-drag-handle {
     color: #71717a;
     padding: 2px 4px;
@@ -3694,22 +3790,22 @@ button.pip-stop-btn:hover,
 }
 
 .drop-indicator-left {
-    border-left: 3px solid #5b9bd5;
+    box-shadow: inset 3px 0 0 0 #5b9bd5;
     background-color: rgba(91, 155, 213, 0.05);
 }
 
 .drop-indicator-right {
-    border-right: 3px solid #5b9bd5;
+    box-shadow: inset -3px 0 0 0 #5b9bd5;
     background-color: rgba(91, 155, 213, 0.05);
 }
 
 .drop-indicator-top {
-    border-top: 3px solid #5b9bd5;
+    box-shadow: inset 0 3px 0 0 #5b9bd5;
     background-color: rgba(91, 155, 213, 0.05);
 }
 
 .drop-indicator-bottom {
-    border-bottom: 3px solid #5b9bd5;
+    box-shadow: inset 0 -3px 0 0 #5b9bd5;
     background-color: rgba(91, 155, 213, 0.05);
 }
 
@@ -3728,6 +3824,15 @@ button.pip-stop-btn:hover,
     font-size: 11px;
     font-weight: 700;
     box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+}
+
+.drag-ghost-pill {
+    background-color: rgba(24, 28, 38, 0.96);
+    color: #eaf3ff;
+    border: 1px solid rgba(121, 183, 238, 0.72);
+    border-radius: 9px;
+    padding: 5px 11px;
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.52);
 }
 
 .workspace-layout-preset-btn {

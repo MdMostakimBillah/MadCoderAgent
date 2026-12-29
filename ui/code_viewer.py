@@ -29,7 +29,7 @@ except Exception:
 
 from gi.repository import Gdk, GLib, Gtk, Pango
 
-from core.icons import KoraIconManager
+from core.icons import SystemIconManager
 
 
 class AgentCodeViewer(Gtk.Box):
@@ -46,6 +46,7 @@ class AgentCodeViewer(Gtk.Box):
         self.current_filename: str = "File View"
         self.current_subpath: str = ""
         self.current_icon_path: Optional[str] = None
+        self.current_icon_name: Optional[str] = None
         self.status_text: str = ""
         self.is_writing: bool = False
 
@@ -80,9 +81,23 @@ class AgentCodeViewer(Gtk.Box):
                 filename=self.current_filename,
                 subpath=self.current_subpath,
                 icon_path=self.current_icon_path,
+                icon_name=self.current_icon_name,
                 status_text=self.status_text,
                 is_writing=self.is_writing,
             )
+
+    def _update_file_metadata(self, file_path: str) -> str:
+        """Updates tracked file title, relative subpath, and symbolic theme icon."""
+        fn = os.path.basename(file_path)
+        cwd = getattr(self.engine, "cwd", os.getcwd())
+        rel = os.path.relpath(file_path, cwd)
+        self.current_filename = fn
+        self.current_subpath = rel
+        self.current_icon_path = None
+        self.current_icon_name = SystemIconManager.get_file_icon_name(file_path)
+        self.filename_lbl.set_text(fn)
+        self.path_lbl.set_text(rel)
+        return fn
 
     def get_header_widgets(self):
         """No-op: header widgets are now integrated into the section pane header."""
@@ -209,16 +224,9 @@ class AgentCodeViewer(Gtk.Box):
         else:
             self.set_visible(curr_mode in ("pip", "split"))
 
-        fn = os.path.basename(file_path)
-        cwd = getattr(self.engine, "cwd", os.getcwd())
-        rel = os.path.relpath(file_path, cwd)
-        self.current_filename = fn
-        self.current_subpath = rel
-        self.current_icon_path = KoraIconManager.get_file_icon_path(file_path)
+        self._update_file_metadata(file_path)
         self.status_text = f"● {status_text}"
         self.is_writing = False
-        self.filename_lbl.set_text(fn)
-        self.path_lbl.set_text(rel)
         self.status_pill.set_text(self.status_text)
         self.sync_header()
 
@@ -322,14 +330,7 @@ class AgentCodeViewer(Gtk.Box):
         # Do not auto-open code view; only remain visible if user opened it manually
         self.set_visible(curr_mode in ("pip", "split"))
 
-        fn = os.path.basename(file_path)
-        cwd = getattr(self.engine, "cwd", os.getcwd())
-        rel = os.path.relpath(file_path, cwd)
-        self.current_filename = fn
-        self.current_subpath = rel
-        self.current_icon_path = KoraIconManager.get_file_icon_path(file_path)
-        self.filename_lbl.set_text(fn)
-        self.path_lbl.set_text(rel)
+        self._update_file_metadata(file_path)
 
         if HAS_GTKSOURCE:
             try:
@@ -387,14 +388,7 @@ class AgentCodeViewer(Gtk.Box):
                 self.tab.set_view_mode("split", user_initiated=False)
         self.set_visible(True)
 
-        fn = os.path.basename(file_path)
-        cwd = getattr(self.engine, "cwd", os.getcwd())
-        rel = os.path.relpath(file_path, cwd)
-        self.current_filename = fn
-        self.current_subpath = rel
-        self.current_icon_path = KoraIconManager.get_file_icon_path(file_path)
-        self.filename_lbl.set_text(fn)
-        self.path_lbl.set_text(rel)
+        fn = self._update_file_metadata(file_path)
 
         if HAS_GTKSOURCE:
             try:
@@ -495,14 +489,7 @@ class AgentCodeViewer(Gtk.Box):
                 self.tab.set_view_mode("split", user_initiated=False)
         self.set_visible(True)
 
-        fn = os.path.basename(file_path)
-        cwd = getattr(self.engine, "cwd", os.getcwd())
-        rel = os.path.relpath(file_path, cwd)
-        self.current_filename = fn
-        self.current_subpath = rel
-        self.current_icon_path = KoraIconManager.get_file_icon_path(file_path)
-        self.filename_lbl.set_text(fn)
-        self.path_lbl.set_text(rel)
+        fn = self._update_file_metadata(file_path)
 
         if HAS_GTKSOURCE:
             try:

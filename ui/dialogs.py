@@ -1461,6 +1461,11 @@ class SettingsDialog(Adw.PreferencesDialog):
         self._fetching_fonts = False
         self._auto_expanded_by_search = False
         self._build_ui()
+        if hasattr(self, "connect"):
+            try:
+                self.connect("closed", lambda *_: settings_manager.save())
+            except Exception:
+                pass
 
     def _build_ui(self):
         self._build_typography_page()
@@ -2130,18 +2135,22 @@ class SettingsDialog(Adw.PreferencesDialog):
         if font_family not in families:
             families.insert(0, font_family)
 
-        if part == "terminal":
-            self.term_font_row.set_model(Gtk.StringList.new(self._mono_families))
-            self._select_family(self.term_font_row, self._mono_families, font_family)
-        elif part == "code_viewer":
-            self.code_font_row.set_model(Gtk.StringList.new(self._mono_families))
-            self._select_family(self.code_font_row, self._mono_families, font_family)
-        elif part == "file_explorer":
-            self.file_font_row.set_model(Gtk.StringList.new(self._mono_families))
-            self._select_family(self.file_font_row, self._mono_families, font_family)
-        elif part == "ui":
-            self.ui_font_row.set_model(Gtk.StringList.new(self._ui_families))
-            self._select_family(self.ui_font_row, self._ui_families, font_family)
+        self._suppress_live_update = True
+        try:
+            if part == "terminal":
+                self.term_font_row.set_model(Gtk.StringList.new(self._mono_families))
+                self._select_family(self.term_font_row, self._mono_families, font_family)
+            elif part == "code_viewer":
+                self.code_font_row.set_model(Gtk.StringList.new(self._mono_families))
+                self._select_family(self.code_font_row, self._mono_families, font_family)
+            elif part == "file_explorer":
+                self.file_font_row.set_model(Gtk.StringList.new(self._mono_families))
+                self._select_family(self.file_font_row, self._mono_families, font_family)
+            elif part == "ui":
+                self.ui_font_row.set_model(Gtk.StringList.new(self._ui_families))
+                self._select_family(self.ui_font_row, self._ui_families, font_family)
+        finally:
+            self._suppress_live_update = False
 
         self._on_value_changed()
 
@@ -2155,17 +2164,21 @@ class SettingsDialog(Adw.PreferencesDialog):
         self._mono_families = settings_manager.get_font_choices(is_mono=True)
         self._ui_families = settings_manager.get_font_choices(is_mono=False)
 
-        self.term_font_row.set_model(Gtk.StringList.new(self._mono_families))
-        self._select_family(self.term_font_row, self._mono_families, term_cur)
+        self._suppress_live_update = True
+        try:
+            self.term_font_row.set_model(Gtk.StringList.new(self._mono_families))
+            self._select_family(self.term_font_row, self._mono_families, term_cur)
 
-        self.code_font_row.set_model(Gtk.StringList.new(self._mono_families))
-        self._select_family(self.code_font_row, self._mono_families, code_cur)
+            self.code_font_row.set_model(Gtk.StringList.new(self._mono_families))
+            self._select_family(self.code_font_row, self._mono_families, code_cur)
 
-        self.file_font_row.set_model(Gtk.StringList.new(self._mono_families))
-        self._select_family(self.file_font_row, self._mono_families, file_cur)
+            self.file_font_row.set_model(Gtk.StringList.new(self._mono_families))
+            self._select_family(self.file_font_row, self._mono_families, file_cur)
 
-        self.ui_font_row.set_model(Gtk.StringList.new(self._ui_families))
-        self._select_family(self.ui_font_row, self._ui_families, ui_cur)
+            self.ui_font_row.set_model(Gtk.StringList.new(self._ui_families))
+            self._select_family(self.ui_font_row, self._ui_families, ui_cur)
+        finally:
+            self._suppress_live_update = False
 
     def _select_family(self, combo: Adw.ComboRow, families: List[str], current: str):
         for idx, fam in enumerate(families):
@@ -2200,6 +2213,7 @@ class SettingsDialog(Adw.PreferencesDialog):
         settings_manager.set_typography("code_viewer", code_fam, code_sz)
         settings_manager.set_typography("file_explorer", file_fam, file_sz)
         settings_manager.set_typography("ui", ui_fam, ui_sz)
+        settings_manager.save()
 
         # Apply live CSS update instantly
         from ui.css import apply_typography_settings
