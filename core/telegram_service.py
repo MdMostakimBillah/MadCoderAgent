@@ -9,9 +9,11 @@ Provides resilient two-way communication with Telegram:
 - Non-blocking network connectivity probing with cached state
 """
 
+import html
 import json
 import mimetypes
 import os
+import re
 import socket
 import threading
 import time
@@ -28,6 +30,246 @@ except ImportError:
 
 from core.config import ENV_FILE, OFFSET_FILE
 from core.decorators import safe_call
+
+
+_TG_FENCE_RE = re.compile(r"```([a-zA-Z0-9_+-]*)[ \t]*\n(.*?)(?:```|$)", re.DOTALL)
+_TG_INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
+_TG_LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)\s]+)\)")
+_TG_BOLD_RE = re.compile(r"\*\*(.+?)\*\*|__(.+?)__")
+_TG_STRIKE_RE = re.compile(r"~~(.+?)~~")
+_TG_ITALIC_RE = re.compile(r"(?<!\*)\*(?!\s)([^*\n]+?)(?<!\s)\*(?!\*)")
+_TG_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$")
+_TG_BULLET_RE = re.compile(r"^(\s*)[-*+]\s+(.+)$")
+_TG_HR_RE = re.compile(r"^\s{0,3}(?:---+|\*\*\*+|===+)\s*$")
+_TG_QUOTE_RE = re.compile(r"^\s*>\s?(.*)$")
+_TG_TAG_TOKEN_RE = re.compile(r"<(/?)(b|i|u|s|code|pre|blockquote|a)(?:\s+[^>]*)?>", re.IGNORECASE)
+
+
+def markdown_to_telegram_html(text: str) -> str:
+    """
+    Converts Markdown text (headings, bold, italic, strikethrough, inline code,
+    fenced code blocks, bullet lists, blockquotes, and links) into clean
+    Telegram-compatible HTML.
+    """
+    raw = (text or "").replace("\r\n", "\n").strip()
+    if not raw:
+        return ""
+
+    code_blocks: List[str] = []
+    inline_codes: List[str] = []
+
+    def _stash_fence(m: re.Match) -> str:
+        lang = (m.group(1) or "").strip()
+        code_body = html.escape(m.group(2).rstrip("\n"), quote=False)
+        if lang and re.fullmatch(r"[a-zA-Z0-9_+-]+", lang):
+            rendered = f'<pre><code class="language-{lang}">{code_body}</code></pre>'
+        else:
+            rendered = f"<pre><code>{code_body}</code></pre>"
+        idx = len(code_blocks)
+        code_blocks.append(rendered)
+        return f"\x00TGFENCE{idx}\x00"
+
+    def _stash_inline(m: re.Match) -> str:
+        rendered = f"<code>{html.escape(m.group(1), quote=False)}</code>"
+        idx = len(inline_codes)
+        inline_codes.append(rendered)
+        return f"\x00TGCODE{idx}\x00"
+
+    staged = _TG_FENCE_RE.sub(_stash_fence, raw)
+    staged = _TG_INLINE_CODE_RE.sub(_stash_inline, staged)
+    staged = html.escape(staged, quote=False)
+
+    def _format_inline(line: str) -> str:
+        def _repl_link(m: re.Match) -> str:
+            label = m.group(1)
+            url = m.group(2)
+            if url.startswith(("http://", "https://")):
+                safe_url = url.replace('"', "%22")
+                return f'<a href="{safe_url}">{label}</a>'
+            return label
+
+        out = _TG_LINK_RE.sub(_repl_link, line)
+        out = _TG_BOLD_RE.sub(lambda m: f"<b>{m.group(1) if m.group(1) is not None else m.group(2)}</b>", out)
+        out = _TG_STRIKE_RE.sub(r"<s>\1</s>", out)
+        out = _TG_ITALIC_RE.sub(r"<i>\1</i>", out)
+        return out
+
+    lines = staged.split("\n")
+    out_lines: List[str] = []
+    quote_buf: List[str] = []
+
+    def _flush_quote() -> None:
+        if quote_buf:
+            out_lines.append("<blockquote>" + "\n".join(quote_buf) + "</blockquote>")
+            quote_buf.clear()
+
+    for line in lines:
+        qm = _TG_QUOTE_RE.match(line)
+        if qm:
+            quote_buf.append(_format_inline(qm.group(1)))
+            continue
+        _flush_quote()
+
+        hm = _TG_HEADING_RE.match(line)
+        if hm:
+            heading_txt = _format_inline(hm.group(1))
+            if out_lines and out_lines[-1] != "":
+                out_lines.append("")
+            out_lines.append(f"<b>{heading_txt}</b>")
+            continue
+
+        if _TG_HR_RE.match(line):
+            out_lines.append("──────────")
+            continue
+
+        bm = _TG_BULLET_RE.match(line)
+        if bm:
+            indent = "  " if len(bm.group(1)) >= 2 else ""
+            out_lines.append(f"{indent}• {_format_inline(bm.group(2))}")
+            continue
+
+        out_lines.append(_format_inline(line))
+
+    _flush_quote()
+    result = "\n".join(out_lines)
+
+    for idx, snippet in enumerate(inline_codes):
+        result = result.replace(f"\x00TGCODE{idx}\x00", snippet)
+    for idx, block in enumerate(code_blocks):
+        result = result.replace(f"\x00TGFENCE{idx}\x00", block)
+
+    result = re.sub(r"\n{3,}", "\n\n", result)
+    return result.strip()
+
+
+def format_telegram_action_item(action_html: str, max_code_len: int = 120) -> str:
+    """
+    Normalizes an already-HTML action summary (from core.runner) for Telegram display:
+    - Never double-escapes existing HTML tags
+    - Drops multi-line write_file code previews so Actions stay compact
+    - Truncates overly long inline <code>...</code> commands cleanly
+    """
+    raw = (action_html or "").strip()
+    if not raw:
+        return ""
+
+    # Strip multi-line <pre><code>...</code></pre> preview blocks from file-write summaries
+    compact = re.sub(r"\s*<pre><code>.*?</code></pre>", "", raw, flags=re.DOTALL).strip()
+
+    # If the input didn't contain our expected HTML tags, escape it safely
+    if not re.search(r"</?(?:b|i|code|pre|u|s|a)\b", compact, re.IGNORECASE):
+        text = html.escape(compact, quote=False)
+        return (text[:max_code_len] + "…") if len(text) > max_code_len else text
+
+    def _trim_code(m: re.Match) -> str:
+        inner_plain = html.unescape(m.group(1))
+        inner_plain = " ".join(inner_plain.splitlines()).strip()
+        if len(inner_plain) > max_code_len:
+            inner_plain = inner_plain[: max_code_len - 1].rstrip() + "…"
+        return f"<code>{html.escape(inner_plain, quote=False)}</code>"
+
+    return re.sub(r"<code>(.*?)</code>", _trim_code, compact, flags=re.DOTALL)
+
+
+def format_telegram_agent_summary(
+    head: str,
+    elapsed: float,
+    exit_code: int,
+    model_name: str,
+    actions: Optional[List[str]] = None,
+    response_md: str = "",
+    error_text: str = "",
+    ok: bool = True,
+    max_actions: int = 6,
+) -> str:
+    """Builds a clean, readable Telegram HTML summary for completed agent runs."""
+    emoji = "✅" if ok else "❌"
+    parts: List[str] = [
+        f"{emoji} <b>{html.escape(head, quote=False)}</b> · {elapsed:.1f}s · "
+        f"exit {exit_code} · <code>{html.escape(model_name, quote=False)}</code>"
+    ]
+
+    formatted_actions = [
+        format_telegram_action_item(a) for a in (actions or [])[:max_actions] if (a or "").strip()
+    ]
+    formatted_actions = [a for a in formatted_actions if a]
+    if formatted_actions:
+        parts.append("<b>Actions</b>\n" + "\n".join(f"• {a}" for a in formatted_actions))
+
+    if response_md and response_md.strip():
+        resp_html = markdown_to_telegram_html(response_md.strip())
+        if resp_html:
+            parts.append(f"<b>Response</b>\n{resp_html}")
+    elif error_text and error_text.strip():
+        short_err = error_text.strip()
+        if len(short_err) > 1500:
+            short_err = short_err[:1500] + "…"
+        parts.append(f"<b>Error</b>\n<pre><code>{html.escape(short_err, quote=False)}</code></pre>")
+
+    return "\n\n".join(parts)
+
+
+def _strip_html_to_plain(html_text: str) -> str:
+    no_tags = re.sub(r"</?(?:b|i|u|s|code|pre|blockquote|a)(?:\s+[^>]*)?>", "", html_text or "", flags=re.IGNORECASE)
+    return html.unescape(no_tags)
+
+
+def split_telegram_html_chunks(text: str, max_len: int = 4000) -> List[str]:
+    """
+    Splits an HTML-formatted Telegram message into chunks <= max_len while closing
+    and reopening any open HTML tags across chunk boundaries.
+    """
+    raw = text or ""
+    if len(raw) <= max_len:
+        return [raw] if raw else []
+
+    chunks: List[str] = []
+    pos = 0
+    open_tags: List[Tuple[str, str]] = []  # (tag_name_lower, full_open_tag)
+
+    while pos < len(raw):
+        reopen_prefix = "".join(full for _, full in open_tags)
+        budget = max(200, max_len - len(reopen_prefix) - 64)
+        if pos + budget >= len(raw):
+            body = raw[pos:]
+            pos = len(raw)
+        else:
+            slice_end = pos + budget
+            # Prefer breaking on a double newline or single newline, avoiding inside a <tag>
+            split_at = raw.rfind("\n\n", pos, slice_end)
+            if split_at <= pos + budget // 3:
+                split_at = raw.rfind("\n", pos, slice_end)
+            if split_at <= pos + budget // 4:
+                split_at = raw.rfind(" ", pos, slice_end)
+            if split_at <= pos:
+                split_at = slice_end
+            # Avoid splitting in the middle of an HTML tag `<...>`
+            last_lt = raw.rfind("<", pos, split_at)
+            last_gt = raw.rfind(">", pos, split_at)
+            if last_lt > last_gt and last_lt > pos:
+                split_at = last_lt
+            body = raw[pos:split_at]
+            pos = split_at
+            while pos < len(raw) and raw[pos] == "\n":
+                pos += 1
+
+        chunk = reopen_prefix + body
+        # Update tag stack over `body` to compute close suffix & next reopen prefix
+        for m in _TG_TAG_TOKEN_RE.finditer(body):
+            is_close = bool(m.group(1))
+            tname = m.group(2).lower()
+            if not is_close:
+                open_tags.append((tname, m.group(0)))
+            else:
+                for i in range(len(open_tags) - 1, -1, -1):
+                    if open_tags[i][0] == tname:
+                        open_tags.pop(i)
+                        break
+
+        close_suffix = "".join(f"</{tname}>" for tname, _ in reversed(open_tags))
+        chunks.append((chunk + close_suffix).strip())
+
+    return [c for c in chunks if c]
 
 
 class TelegramService:
@@ -207,21 +449,16 @@ class TelegramService:
         except Exception:
             return False, [], offset
 
-    def send_message(self, text: str) -> Tuple[bool, str]:
-        """Sends an HTML formatted text message to the primary Telegram user."""
-        if not self.is_configured():
-            return False, "Telegram credentials not configured in .env"
-
+    def _post_send_message(self, text: str, parse_mode: Optional[str] = "HTML") -> Tuple[bool, str]:
         url = f"https://api.telegram.org/bot{self.bot_token}/sendMessage"
-        payload = json.dumps(
-            {
-                "chat_id": self.allowed_user_id,
-                "text": text,
-                "parse_mode": "HTML",
-                "disable_web_page_preview": True,
-            }
-        ).encode("utf-8")
-
+        body: Dict[str, Any] = {
+            "chat_id": self.allowed_user_id,
+            "text": text,
+            "disable_web_page_preview": True,
+        }
+        if parse_mode:
+            body["parse_mode"] = parse_mode
+        payload = json.dumps(body).encode("utf-8")
         req = urllib.request.Request(
             url,
             data=payload,
@@ -233,8 +470,33 @@ class TelegramService:
                 if data.get("ok"):
                     return True, "Delivered to Telegram"
                 return False, data.get("description", "Error sending message")
+        except urllib.error.HTTPError as exc:
+            err_body = ""
+            try:
+                err_body = exc.read().decode("utf-8", errors="replace")
+            except Exception:
+                pass
+            if parse_mode and exc.code == 400 and ("parse entities" in err_body.lower() or "tag" in err_body.lower()):
+                plain = _strip_html_to_plain(text)[:4090]
+                return self._post_send_message(plain, parse_mode=None)
+            return False, f"HTTP {exc.code}: {err_body or exc}"
         except Exception as exc:
             return False, f"Network Error: {exc}"
+
+    def send_message(self, text: str) -> Tuple[bool, str]:
+        """Sends an HTML formatted text message (safely chunked) to the primary Telegram user."""
+        if not self.is_configured():
+            return False, "Telegram credentials not configured in .env"
+
+        chunks = split_telegram_html_chunks(text, max_len=4000)
+        if not chunks:
+            return True, "Delivered to Telegram"
+
+        for chunk in chunks:
+            ok, msg = self._post_send_message(chunk, parse_mode="HTML")
+            if not ok:
+                return False, msg
+        return True, "Delivered to Telegram"
 
     def send_photo(self, photo_path: str, caption: str = "") -> Tuple[bool, str]:
         """Uploads and sends a photo file to the primary Telegram user."""

@@ -223,6 +223,60 @@ class TestAgentCore(unittest.TestCase):
         self.assertIn("big-pickle", call_text)
         self.assertIn("[FREE]", call_text)
 
+    def test_telegram_markdown_to_html_and_no_double_escape(self):
+        from core.telegram_service import (
+            format_telegram_action_item,
+            format_telegram_agent_summary,
+            markdown_to_telegram_html,
+            split_telegram_html_chunks,
+        )
+
+        # Action summary from core.runner must not be double-escaped
+        runner_action = '<b>Command:</b> <code>ss -tlnp 2&gt;/dev/null | grep &quot;:3000&quot; &amp;&amp; npm run start</code>'
+        formatted_act = format_telegram_action_item(runner_action, max_code_len=120)
+        self.assertIn("<b>Command:</b> <code>", formatted_act)
+        self.assertNotIn("&lt;b&gt;", formatted_act)
+        self.assertNotIn("&amp;gt;", formatted_act)
+        self.assertNotIn("&amp;quot;", formatted_act)
+
+        # Write-file action drops verbose <pre><code> block inside Actions bullet
+        write_action = '<b>Wrote File:</b> <code>/tmp/app.py</code>\n<pre><code>print(1)</code></pre>'
+        self.assertEqual(format_telegram_action_item(write_action), '<b>Wrote File:</b> <code>/tmp/app.py</code>')
+
+        # Markdown response converts cleanly to Telegram HTML (not wrapped in <pre><code>)
+        md = (
+            "The server is running on `http://localhost:3000`.\n\n"
+            "### What Was Done & Tested\n"
+            "- **Local Server**: Started `npm run start`\n"
+            "- See [Health](http://localhost:3000/health)\n"
+            "```bash\ncurl -s http://localhost:3000/health\n```"
+        )
+        msg = format_telegram_agent_summary(
+            head="Completed",
+            elapsed=12.3,
+            exit_code=0,
+            model_name="Gemini 4 Hydrogen (High)",
+            actions=[runner_action],
+            response_md=md,
+            ok=True,
+        )
+        self.assertIn("✅ <b>Completed</b>", msg)
+        self.assertIn("• <b>Command:</b> <code>", msg)
+        self.assertIn("<b>What Was Done &amp; Tested</b>", msg)
+        self.assertIn("• <b>Local Server</b>: Started <code>npm run start</code>", msg)
+        self.assertIn('<a href="http://localhost:3000/health">Health</a>', msg)
+        self.assertIn('<pre><code class="language-bash">curl -s http://localhost:3000/health</code></pre>', msg)
+        self.assertNotIn("<pre><code>The server is running", msg)
+
+        # Chunking balances open tags across splits
+        long_html = "<pre><code>" + "\n".join(f"line_{i} value" for i in range(120)) + "</code></pre>"
+        chunks = split_telegram_html_chunks(long_html, max_len=350)
+        self.assertGreater(len(chunks), 1)
+        for ch in chunks:
+            self.assertLessEqual(len(ch), 350)
+            self.assertTrue(ch.startswith("<pre><code>"))
+            self.assertTrue(ch.endswith("</code></pre>"))
+
 
 if __name__ == "__main__":
     unittest.main()

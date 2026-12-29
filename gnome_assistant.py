@@ -89,7 +89,12 @@ from core.autodev import (
 from core.decorators import safe_call, measure_time, debounce, glib_idle, ttl_cache
 from core.icons import KoraIconManager, SystemIconManager
 from core.tasks import TelegramTaskManager, task_manager
-from core.telegram_service import TelegramService, telegram_service
+from core.telegram_service import (
+    TelegramService,
+    format_telegram_agent_summary,
+    markdown_to_telegram_html,
+    telegram_service,
+)
 from core.accounts import AntigravityAccountManager
 from core.engine import InstructionEngine
 from core.runner import (
@@ -1310,7 +1315,7 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
                     self.explorer.rescan(force=True)
             if from_telegram:
                 try:
-                    self.telegram.send_message(f"<b>Response:</b>\n{html.escape(immediate_reply)}")
+                    self.telegram.send_message(f"<b>Response</b>\n{markdown_to_telegram_html(immediate_reply)}")
                 except Exception:
                     pass
                 self._finish_sync_task("completed", immediate_reply)
@@ -1345,7 +1350,7 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
         if not from_telegram:
             return
         try:
-            self.telegram.send_message(f"<b>Response:</b>\n{html.escape(message)}")
+            self.telegram.send_message(f"<b>Response</b>\n{markdown_to_telegram_html(message)}")
         except Exception:
             pass
         self._finish_sync_task("completed", message)
@@ -2344,22 +2349,17 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
                 # Sync back to Telegram if task originated from bot
                 if synced_tg or self.telegram.auto_sync:
                     try:
-                        emoji = "✅" if status_ok else "❌"
                         head = "Completed" if status_ok else "Failed"
-                        tg_text = (
-                            f"{emoji} <b>{head}</b> · {elapsed_total:.1f}s · "
-                            f"exit {code} · <code>{html.escape(self.engine.model_name)}</code>\n"
+                        tg_text = format_telegram_agent_summary(
+                            head=head,
+                            elapsed=elapsed_total,
+                            exit_code=code,
+                            model_name=self.engine.model_name,
+                            actions=summary_pieces,
+                            response_md=final_resp or "",
+                            error_text=err_text or "",
+                            ok=status_ok,
                         )
-                        if summary_pieces:
-                            tg_text += "\n<b>Actions</b>\n" + "\n".join(
-                                f"• {html.escape(s)}" for s in summary_pieces[:6]
-                            ) + "\n"
-                        if final_resp:
-                            short_resp = final_resp[:1500] + "…" if len(final_resp) > 1500 else final_resp
-                            tg_text += f"\n<b>Response</b>\n<pre><code>{html.escape(short_resp)}</code></pre>"
-                        elif err_text:
-                            short_err = err_text[:1500] + "…" if len(err_text) > 1500 else err_text
-                            tg_text += f"\n<b>Error</b>\n<pre><code>{html.escape(short_err)}</code></pre>"
                         self.telegram.send_message(tg_text)
                     except Exception:
                         pass

@@ -83,6 +83,7 @@ from core.runner import build_agy_args
 from core.custom_models import custom_models_manager, SUPPORTED_PROVIDERS
 from core.model_limits import model_limit_fetcher
 from core.accounts import AntigravityAccountManager
+from core.telegram_service import markdown_to_telegram_html, split_telegram_html_chunks
 from core.updater import updater, auto_update_enabled
 from core.tasks import (
     task_manager,
@@ -391,7 +392,7 @@ def run_agy_agent(prompt: str, cwd: str, timeout: int = 120, model: str = "") ->
             })
 
         if last_reply:
-            out_sections.insert(0, f"🤖 <b>Agent Response ({html.escape(active_model)}):</b>\n{html.escape(last_reply)}")
+            out_sections.insert(0, f"🤖 <b>Agent Response ({html.escape(active_model)}):</b>\n{markdown_to_telegram_html(last_reply)}")
         return 0, "\n\n".join(out_sections), "", False
 
     agy_bin = shutil.which("agy") or os.path.expanduser("~/.local/bin/agy")
@@ -533,7 +534,7 @@ def run_agy_agent(prompt: str, cwd: str, timeout: int = 120, model: str = "") ->
                         if step.get("type") == "GENERIC" and step.get("content"):
                             sections.append(f"<b>Output:</b>\n<pre><code>{html.escape(step['content'].strip())}</code></pre>")
                         if step.get("type") == "PLANNER_RESPONSE" and step.get("content"):
-                            sections.append(f"💬 <b>Response:</b>\n{html.escape(step['content'].strip())}")
+                            sections.append(f"💬 <b>Response:</b>\n{markdown_to_telegram_html(step['content'].strip())}")
             except Exception:
                 pass
 
@@ -604,8 +605,10 @@ async def send_formatted_output(
 
     # If output is too massive for a few text messages, send document
     if len(clean_output) > FILE_FALLBACK_THRESHOLD:
-        preview_text = clean_output[:MAX_MESSAGE_LENGTH]
-        preview_body = preview_text if is_html else f"<pre><code>{html.escape(preview_text)}</code></pre>"
+        if is_html:
+            preview_body = split_telegram_html_chunks(clean_output, MAX_MESSAGE_LENGTH)[0]
+        else:
+            preview_body = f"<pre><code>{html.escape(clean_output[:MAX_MESSAGE_LENGTH])}</code></pre>"
         preview_msg = (
             f"{header}\n"
             f"⚠️ <i>Output length ({len(clean_output)} chars) exceeds display limit. "
@@ -631,7 +634,7 @@ async def send_formatted_output(
         return
 
     # Output fits in standard chunks
-    chunks = split_chunks(clean_output, MAX_MESSAGE_LENGTH)
+    chunks = split_telegram_html_chunks(clean_output, MAX_MESSAGE_LENGTH) if is_html else split_chunks(clean_output, MAX_MESSAGE_LENGTH)
     for i, chunk in enumerate(chunks):
         if i == 0:
             prefix = f"{header}\n\n"

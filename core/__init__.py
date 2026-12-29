@@ -52,7 +52,13 @@ from core.tasks import (
     record_task_for_desktop,
     mark_task_status,
 )
-from core.telegram_service import TelegramService
+from core.telegram_service import (
+    TelegramService,
+    format_telegram_action_item,
+    format_telegram_agent_summary,
+    markdown_to_telegram_html,
+    split_telegram_html_chunks,
+)
 from core.accounts import AntigravityAccountManager
 from core.engine import InstructionEngine
 from core.settings import (
@@ -127,6 +133,10 @@ __all__ = [
     "record_task_for_desktop",
     "mark_task_status",
     "TelegramService",
+    "format_telegram_action_item",
+    "format_telegram_agent_summary",
+    "markdown_to_telegram_html",
+    "split_telegram_html_chunks",
     "AntigravityAccountManager",
     "InstructionEngine",
     "settings_manager",
