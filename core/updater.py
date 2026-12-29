@@ -155,11 +155,68 @@ def _chmod_executables(base_dir: Path) -> None:
                 pass
 
 
-def _sync_requirements_if_changed(base_dir: Path, old_req_hash: str) -> Tuple[bool, str]:
-    """Re-installs pip requirements into .venv when requirements.txt changed."""
+def reexec_current_process(mode_flag: str = "") -> None:
+    """Re-execs the running application (routing through $APPIMAGE when inside an AppImage)."""
+    os.environ["MADCODER_UPDATED_REEXEC"] = "1"
+    appimage_path = os.environ.get("APPIMAGE", "").strip()
+    if appimage_path and os.path.isfile(appimage_path) and os.access(appimage_path, os.X_OK):
+        args = [appimage_path]
+        if mode_flag and mode_flag not in sys.argv[1:]:
+            args.append(mode_flag)
+        args.extend(sys.argv[1:])
+        os.execv(appimage_path, args)
+    os.execv(sys.executable, [sys.executable, *sys.argv])
+
+
+def _sync_requirements_if_changed(
+    base_dir: Path,
+    old_req_hash: str,
+    target_pure_dir: Optional[Path] = None,
+) -> Tuple[bool, str]:
+    """Re-installs pip requirements into .venv (or AppImage pure-Python overlay) when requirements.txt changed."""
     new_req_hash = _file_sha256(base_dir / "requirements.txt")
     if not new_req_hash or new_req_hash == old_req_hash:
         return False, ""
+
+    if target_pure_dir is not None:
+        # AppImage overlay pure-Python sync using host pip if available
+        pip_cmd: Optional[List[str]] = None
+        if shutil.which("pip3"):
+            pip_cmd = ["pip3"]
+        elif shutil.which("pip"):
+            pip_cmd = ["pip"]
+        else:
+            try:
+                chk = subprocess.run([sys.executable, "-m", "pip", "--version"], capture_output=True, timeout=5)
+                if chk.returncode == 0:
+                    pip_cmd = [sys.executable, "-m", "pip"]
+            except Exception:
+                pass
+        if not pip_cmd:
+            return False, ""
+        try:
+            target_pure_dir.mkdir(parents=True, exist_ok=True)
+            req_lines = []
+            for raw in (base_dir / "requirements.txt").read_text(encoding="utf-8", errors="replace").splitlines():
+                s = raw.strip()
+                if not s or s.startswith("#") or ";" in s:
+                    continue
+                req_lines.append(s)
+            if not req_lines:
+                return False, ""
+            proc = subprocess.run(
+                [*pip_cmd, "install", "--target", str(target_pure_dir), "--platform", "any", "--only-binary=:all:", "--no-deps", "--upgrade", "--quiet", *req_lines],
+                cwd=str(base_dir),
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            if proc.returncode == 0:
+                return True, "Updated portable Python packages."
+        except Exception:
+            pass
+        return False, ""
+
     pip_bin = base_dir / ".venv" / "bin" / "pip"
     if not pip_bin.exists():
         return False, ""
@@ -247,7 +304,51 @@ class GitHubUpdater:
             env=env,
         )
 
+    def get_bundled_dir(self) -> Path:
+        env_b = os.environ.get("MADCODER_BUNDLED_HOME", "").strip()
+        return Path(env_b) if env_b else self.base_dir
+
+    def get_overlay_dir(self) -> Path:
+        env_o = os.environ.get("MADCODER_OVERLAY_HOME", "").strip()
+        if env_o:
+            return Path(os.path.expanduser(env_o))
+        xdg_data = os.environ.get("XDG_DATA_HOME", "").strip()
+        data_root = Path(os.path.expanduser(xdg_data)) if xdg_data else (Path.home() / ".local" / "share")
+        return data_root / "madcoder-agent" / "app"
+
+    def get_bundled_sha(self) -> str:
+        for cand in (self.get_bundled_dir() / ".bundled_sha", self.base_dir / ".bundled_sha"):
+            try:
+                if cand.exists():
+                    sha = cand.read_text(encoding="utf-8").strip()
+                    if re.fullmatch(r"[0-9a-f]{40}", sha):
+                        return sha
+            except Exception:
+                pass
+        return ""
+
     def get_local_sha(self) -> str:
+        if self.is_appimage():
+            bundled_sha = self.get_bundled_sha()
+            overlay_dir = self.get_overlay_dir()
+            inst_file = overlay_dir / ".installed_sha"
+            base_file = overlay_dir / ".base_bundled_sha"
+            if inst_file.exists():
+                try:
+                    overlay_base = base_file.read_text(encoding="utf-8").strip() if base_file.exists() else ""
+                    if not bundled_sha or not overlay_base or overlay_base == bundled_sha:
+                        sha = inst_file.read_text(encoding="utf-8").strip()
+                        if re.fullmatch(r"[0-9a-f]{40}", sha):
+                            return sha
+                except Exception:
+                    pass
+            if bundled_sha:
+                return bundled_sha
+            st = self._load_state()
+            if not bundled_sha or st.get("base_bundled_sha") == bundled_sha:
+                return str(st.get("installed_sha") or "").strip()
+            return ""
+
         if self.has_git_repo():
             try:
                 proc = self._run_git(["rev-parse", "HEAD"], timeout=5.0)
@@ -366,59 +467,27 @@ class GitHubUpdater:
         return True
 
     def is_appimage(self) -> bool:
-        """Returns True if this updater targets the bundled read-only AppImage runtime."""
+        """Returns True if this updater targets an AppImage runtime (bundled or live-overlay)."""
         try:
-            return self.base_dir.resolve() == BASE_DIR.resolve() and is_appimage_mode()
+            if not is_appimage_mode():
+                return False
+            resolved = self.base_dir.resolve()
+            if resolved == BASE_DIR.resolve():
+                return True
+            if resolved == self.get_overlay_dir().resolve() or resolved == self.get_bundled_dir().resolve():
+                return True
+            return False
         except Exception:
             return False
-
-    def _check_appimage_release(self, timeout: float = 4.0) -> Dict[str, Any]:
-        """Checks GitHub Releases for the latest AppImage software release."""
-        try:
-            req = urllib.request.Request(
-                RELEASES_LATEST_API_URL,
-                headers={"User-Agent": "MadCoderAgent-Updater/1.0", "Accept": "application/vnd.github+json"},
-            )
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            tag = str(data.get("tag_name") or "").strip()
-            html_url = str(data.get("html_url") or RELEASES_PAGE_URL).strip()
-            assets = data.get("assets") or []
-            appimage_url = ""
-            for asset in assets:
-                name = str(asset.get("name") or "")
-                if name.lower().endswith(".appimage"):
-                    appimage_url = str(asset.get("browser_download_url") or "")
-                    break
-            suffix = f" ({tag})" if tag else ""
-            dl = appimage_url or html_url
-            return {
-                "ok": True,
-                "updated": False,
-                "update_available": False,
-                "local_sha": "",
-                "remote_sha": tag,
-                "mode": "appimage",
-                "release_url": dl,
-                "message": f"Running portable AppImage. Latest GitHub release{suffix}: {dl}",
-            }
-        except Exception:
-            return {
-                "ok": True,
-                "updated": False,
-                "update_available": False,
-                "local_sha": "",
-                "remote_sha": "",
-                "mode": "appimage",
-                "release_url": RELEASES_PAGE_URL,
-                "message": f"Running portable AppImage. Download updates from {RELEASES_PAGE_URL}",
-            }
 
     def check_for_updates(self, timeout: float = 4.0) -> Dict[str, Any]:
         """Checks whether upstream GitHub `main` has commits newer than the local copy."""
         if self.is_appimage():
-            return self._check_appimage_release(timeout=timeout)
-        mode = "git" if self.has_git_repo() else "archive"
+            mode = "appimage-overlay"
+        elif self.has_git_repo():
+            mode = "git"
+        else:
+            mode = "archive"
         local_sha = self.get_local_sha()
         remote_sha = self.get_remote_head_sha(timeout=timeout)
 
@@ -432,7 +501,7 @@ class GitHubUpdater:
                 "message": "Could not reach GitHub (offline or timed out).",
             }
 
-        if not local_sha and mode == "archive":
+        if not local_sha and mode in ("archive", "appimage-overlay"):
             matched, _ = self._zip_matches_remote_tree(remote_sha, timeout=timeout)
             if matched:
                 local_sha = remote_sha
@@ -458,18 +527,37 @@ class GitHubUpdater:
 
     def apply_update(self, timeout: float = 30.0, sync_deps: bool = True, remote_sha: str = "") -> Dict[str, Any]:
         """Downloads and applies the latest update from GitHub without touching user config/secrets."""
-        if self.is_appimage():
-            return self._check_appimage_release(timeout=min(timeout, 8.0))
-        old_req_hash = _file_sha256(self.base_dir / "requirements.txt")
-        settings_path = self.base_dir / ".agent_settings.json"
+        appimage_mode = self.is_appimage()
+        target_dir = self.get_overlay_dir() if appimage_mode else self.base_dir
+        old_req_hash = _file_sha256(
+            (target_dir / "requirements.txt") if (target_dir / "requirements.txt").exists() else (self.base_dir / "requirements.txt")
+        )
+        settings_path = target_dir / ".agent_settings.json"
         settings_snapshot: Optional[bytes] = None
-        if settings_path.exists() and settings_path.is_file():
+        if not appimage_mode and settings_path.exists() and settings_path.is_file():
             try:
                 settings_snapshot = settings_path.read_bytes()
             except Exception:
                 settings_snapshot = None
 
-        if self.has_git_repo():
+        if appimage_mode:
+            res = self._apply_archive_update(
+                timeout=timeout,
+                remote_sha=remote_sha,
+                target_dir=target_dir,
+                mode_label="appimage-overlay",
+                base_bundled_sha=self.get_bundled_sha(),
+            )
+            if res.get("updated"):
+                # Preserve bundled binary models if not overwritten
+                bundled_models = self.get_bundled_dir() / "models"
+                overlay_models = target_dir / "models"
+                if bundled_models.is_dir() and not overlay_models.exists():
+                    try:
+                        shutil.copytree(bundled_models, overlay_models)
+                    except Exception:
+                        pass
+        elif self.has_git_repo():
             res = self._apply_git_update(timeout=timeout)
         else:
             res = self._apply_archive_update(timeout=timeout, remote_sha=remote_sha)
@@ -486,9 +574,14 @@ class GitHubUpdater:
                 pass
 
         if res.get("updated"):
-            _chmod_executables(self.base_dir)
+            _chmod_executables(target_dir)
             if sync_deps:
-                deps_changed, deps_msg = _sync_requirements_if_changed(self.base_dir, old_req_hash)
+                pure_dir = (target_dir.parent / "python-pure") if appimage_mode else None
+                deps_changed, deps_msg = _sync_requirements_if_changed(
+                    target_dir,
+                    old_req_hash,
+                    target_pure_dir=pure_dir,
+                )
                 res["deps_updated"] = deps_changed
                 if deps_msg:
                     res["message"] = f"{res['message']} {deps_msg}".strip()
@@ -559,9 +652,18 @@ class GitHubUpdater:
                 "message": f"Git update error: {str(exc)[:160]}",
             }
 
-    def _apply_archive_update(self, timeout: float = 30.0, remote_sha: str = "") -> Dict[str, Any]:
+    def _apply_archive_update(
+        self,
+        timeout: float = 30.0,
+        remote_sha: str = "",
+        target_dir: Optional[Path] = None,
+        mode_label: str = "archive",
+        base_bundled_sha: str = "",
+    ) -> Dict[str, Any]:
+        dest_dir = Path(target_dir) if target_dir is not None else self.base_dir
+        dest_dir.mkdir(parents=True, exist_ok=True)
         prev_state = self._load_state()
-        old_sha = str(prev_state.get("installed_sha") or "").strip()
+        old_sha = self.get_local_sha() or str(prev_state.get("installed_sha") or "").strip()
         old_tracked = set(prev_state.get("tracked_files") or [])
 
         if not remote_sha:
@@ -603,7 +705,7 @@ class GitHubUpdater:
 
                 new_tracked: List[str] = []
                 for rel_path, stage_file in members_to_copy:
-                    target = self.base_dir / rel_path
+                    target = dest_dir / rel_path
                     target.parent.mkdir(parents=True, exist_ok=True)
                     tmp_out = tempfile.NamedTemporaryFile(
                         dir=target.parent, delete=False
@@ -618,24 +720,35 @@ class GitHubUpdater:
                 for stale_rel in sorted(old_tracked - new_tracked_set):
                     if is_protected_path(stale_rel):
                         continue
-                    stale_path = self.base_dir / stale_rel
+                    stale_path = dest_dir / stale_rel
                     if stale_path.exists() and stale_path.is_file():
                         try:
                             stale_path.unlink()
                         except Exception:
                             pass
 
-            self._save_state({
-                "installed_sha": remote_sha or old_sha,
+            final_sha = remote_sha or old_sha
+            if mode_label == "appimage-overlay":
+                if final_sha:
+                    (dest_dir / ".installed_sha").write_text(final_sha, encoding="utf-8")
+                if base_bundled_sha:
+                    (dest_dir / ".base_bundled_sha").write_text(base_bundled_sha, encoding="utf-8")
+
+            state_payload: Dict[str, Any] = {
+                "installed_sha": final_sha,
                 "tracked_files": new_tracked,
-                "source": "archive",
+                "source": mode_label,
                 "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            })
+            }
+            if base_bundled_sha:
+                state_payload["base_bundled_sha"] = base_bundled_sha
+            self._save_state(state_payload)
+
             short_new = remote_sha[:7] if remote_sha else "latest"
             return {
                 "ok": True,
                 "updated": True,
-                "mode": "archive",
+                "mode": mode_label,
                 "local_sha": old_sha,
                 "remote_sha": remote_sha,
                 "message": f"Updated {len(new_tracked)} files from GitHub ({short_new}).",
@@ -644,7 +757,7 @@ class GitHubUpdater:
             return {
                 "ok": False,
                 "updated": False,
-                "mode": "archive",
+                "mode": mode_label,
                 "local_sha": old_sha,
                 "remote_sha": remote_sha,
                 "message": f"Archive update error: {str(exc)[:160]}",

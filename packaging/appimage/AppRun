@@ -1,30 +1,50 @@
 #!/usr/bin/env bash
 # =============================================================================
-# AppRun entrypoint for MadCoder Agent AppImage
+# AppRun entrypoint for MadCoder Agent AppImage (with live GitHub auto-sync)
 # =============================================================================
 set -e
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-APP_HOME="$HERE/usr/share/madcoder-agent"
+BUNDLED_HOME="$HERE/usr/share/madcoder-agent"
 PURE_DEPS="$HERE/usr/lib/python-pure"
 
+OVERLAY_ROOT="${MADCODER_OVERLAY_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/madcoder-agent}"
+OVERLAY_HOME="${MADCODER_OVERLAY_HOME:-$OVERLAY_ROOT/app}"
+OVERLAY_PURE="$OVERLAY_ROOT/python-pure"
+
 export APPDIR="${APPDIR:-$HERE}"
+export MADCODER_BUNDLED_HOME="$BUNDLED_HOME"
+export MADCODER_OVERLAY_HOME="$OVERLAY_HOME"
 export PYTHONUNBUFFERED=1
 export GSK_RENDERER="${GSK_RENDERER:-gl}"
 export PATH="$HERE/usr/bin:$HOME/.local/bin:$HOME/.gemini/antigravity-cli/bin:$HOME/bin:$PATH"
 
-# Prepend bundled application code and pure-Python dependencies without masking system GI/GTK bindings
-if [ -d "$PURE_DEPS" ]; then
-    export PYTHONPATH="$APP_HOME:$PURE_DEPS${PYTHONPATH:+:$PYTHONPATH}"
-else
-    export PYTHONPATH="$APP_HOME${PYTHONPATH:+:$PYTHONPATH}"
+DATA_DIR="${MADCODER_DATA_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/madcoder-agent}"
+
+# Select live-updated overlay code if present and compatible with this AppImage build
+APP_HOME="$BUNDLED_HOME"
+if [ -f "$OVERLAY_HOME/gnome_assistant.py" ]; then
+    BUNDLED_SHA=""
+    OVERLAY_BASE_SHA=""
+    [ -f "$BUNDLED_HOME/.bundled_sha" ] && BUNDLED_SHA="$(tr -d '[:space:]' < "$BUNDLED_HOME/.bundled_sha" 2>/dev/null || true)"
+    [ -f "$OVERLAY_HOME/.base_bundled_sha" ] && OVERLAY_BASE_SHA="$(tr -d '[:space:]' < "$OVERLAY_HOME/.base_bundled_sha" 2>/dev/null || true)"
+    if [ -n "$BUNDLED_SHA" ] && [ -n "$OVERLAY_BASE_SHA" ] && [ "$BUNDLED_SHA" != "$OVERLAY_BASE_SHA" ]; then
+        # Newer AppImage binary was downloaded — discard older overlay
+        rm -rf "$OVERLAY_HOME"
+    else
+        APP_HOME="$OVERLAY_HOME"
+    fi
 fi
 
-DATA_DIR="${MADCODER_DATA_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/madcoder-agent}"
+# Prepend active app code and pure-Python dependencies without masking system GI/GTK bindings
+EXTRA_PY="$APP_HOME"
+[ -d "$OVERLAY_PURE" ] && EXTRA_PY="$EXTRA_PY:$OVERLAY_PURE"
+[ -d "$PURE_DEPS" ] && EXTRA_PY="$EXTRA_PY:$PURE_DEPS"
+export PYTHONPATH="$EXTRA_PY${PYTHONPATH:+:$PYTHONPATH}"
 
 show_help() {
     cat <<EOF
-MadCoder System Agent (Portable AppImage)
+MadCoder System Agent (Portable AppImage with Auto-Update)
 
 Usage:
   $(basename "${APPIMAGE:-$0}") [OPTIONS]
@@ -35,6 +55,7 @@ Modes:
   --voice             Launch the Live Voice Call WebSocket/FastAPI server
   --install-desktop   Install desktop menu launcher & icon (~/.local/share/applications)
   --uninstall-desktop Remove the installed desktop launcher
+  --reset-update      Clear cached live GitHub updates and revert to bundled version
   --data-dir          Print the writable configuration/data directory ($DATA_DIR)
   -h, --help          Show this help message
 EOF
@@ -128,6 +149,25 @@ find_python_basic() {
     return 1
 }
 
+run_quick_sync_and_reexec() {
+    local py_bin="$1"
+    shift
+    if [ "${MADCODER_UPDATED_REEXEC:-0}" != "1" ] && [ "${AUTO_UPDATE:-1}" != "0" ]; then
+        set +e
+        "$py_bin" -m core.updater --sync-quick
+        local upd_rc=$?
+        set -e
+        if [ "$upd_rc" -eq 42 ]; then
+            export MADCODER_UPDATED_REEXEC=1
+            local reexec_target="${APPIMAGE:-$0}"
+            if [ -x "$reexec_target" ]; then
+                exec "$reexec_target" "$@"
+            fi
+            exec "$0" "$@"
+        fi
+    fi
+}
+
 case "${1:-}" in
     -h|--help)
         show_help
@@ -136,6 +176,11 @@ case "${1:-}" in
     --data-dir)
         mkdir -p "$DATA_DIR"
         echo "$DATA_DIR"
+        exit 0
+        ;;
+    --reset-update)
+        rm -rf "$OVERLAY_HOME" "$OVERLAY_PURE"
+        echo "[OK] Cleared live-update overlay; reverted to bundled AppImage version."
         exit 0
         ;;
     --install-desktop)
@@ -147,17 +192,20 @@ case "${1:-}" in
         exit 0
         ;;
     --bot)
-        shift
         PY_BIN="$(find_python_basic)" || { echo "[ERR] python3 not found." >&2; exit 1; }
+        run_quick_sync_and_reexec "$PY_BIN" "$@"
+        shift
         exec "$PY_BIN" "$APP_HOME/bot.py" "$@"
         ;;
     --voice)
-        shift
         PY_BIN="$(find_python_basic)" || { echo "[ERR] python3 not found." >&2; exit 1; }
+        run_quick_sync_and_reexec "$PY_BIN" "$@"
+        shift
         exec "$PY_BIN" "$APP_HOME/run_voice_server.py" "$@"
         ;;
     *)
         PY_BIN="$(find_python_for_gui)" || { show_missing_gtk_help; exit 1; }
+        run_quick_sync_and_reexec "$PY_BIN" "$@"
         exec "$PY_BIN" "$APP_HOME/gnome_assistant.py" "$@"
         ;;
 esac

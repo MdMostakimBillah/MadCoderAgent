@@ -134,6 +134,11 @@ fi
 chmod +x "$APP_HOME/gnome_assistant.py" "$APP_HOME/bot.py" "$APP_HOME/run_voice_server.py" \
     "$APP_HOME/browser_agent.py" "$APP_HOME/desktop_control.py" 2>/dev/null || true
 
+# Bake build commit SHA so the AppImage knows its baseline version for live GitHub updates
+if command -v git >/dev/null 2>&1 && [ -d "$PROJECT_DIR/.git" ]; then
+    git -C "$PROJECT_DIR" rev-parse HEAD > "$APP_HOME/.bundled_sha" 2>/dev/null || true
+fi
+
 # 2. Bundle portable pure-Python packages (py3-none-any wheels)
 if [ "$SKIP_DEPS" -eq 0 ]; then
     PIP_BIN=""

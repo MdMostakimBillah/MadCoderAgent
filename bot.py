@@ -84,7 +84,7 @@ from core.custom_models import custom_models_manager, SUPPORTED_PROVIDERS
 from core.model_limits import model_limit_fetcher
 from core.accounts import AntigravityAccountManager
 from core.telegram_service import markdown_to_telegram_html, split_telegram_html_chunks
-from core.updater import updater, auto_update_enabled
+from core.updater import updater, auto_update_enabled, reexec_current_process
 from core.tasks import (
     task_manager,
     record_task_for_desktop as core_record_task_for_desktop,
@@ -1582,8 +1582,7 @@ def main() -> None:
             upd_res = updater.check_and_apply_update(quick=True, sync_deps=True, force=False)
             if upd_res.get("updated"):
                 print(f"🔄 [UPDATER] {upd_res.get('message', 'Updated from GitHub.')} Restarting bot...")
-                os.environ["MADCODER_UPDATED_REEXEC"] = "1"
-                os.execv(sys.executable, [sys.executable, *sys.argv])
+                reexec_current_process("--bot")
         except Exception:
             pass
 
@@ -1676,8 +1675,7 @@ def main() -> None:
         stop_watcher.set()
 
     if getattr(state, "_restart_after_stop", False):
-        os.environ["MADCODER_UPDATED_REEXEC"] = "1"
-        os.execv(sys.executable, [sys.executable, *sys.argv])
+        reexec_current_process("--bot")
 
 
 if __name__ == "__main__":

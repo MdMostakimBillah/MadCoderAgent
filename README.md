@@ -54,7 +54,9 @@ Anyone can download **MadCoder Agent** as a portable Linux **AppImage** or insta
    ./MadCoderAgent-x86_64.AppImage --voice
    ```
 
-> **AppImage Data Directory:** When running as an AppImage, your `.env`, API keys, custom models, sessions, and settings are persisted safely outside the read-only bundle in `~/.config/madcoder-agent/` (inspect via `--data-dir`).
+> **AppImage Auto-Updates & Data Directory:**
+> - **Automatic Live Updates:** Whenever new commits are pushed to GitHub `main`, your installed AppImage automatically syncs the latest updates on launch and in the background into `~/.local/share/madcoder-agent/app/` (revert anytime with `--reset-update`).
+> - **Persistent Config:** Your `.env`, API keys, custom models, sessions, and settings are persisted safely outside the read-only bundle in `~/.config/madcoder-agent/` (inspect via `--data-dir`).
 
 #### Build the AppImage Yourself from Source
 

@@ -24,12 +24,11 @@ from voice_call_server import app
 def main():
     if "unittest" not in sys.modules and os.getenv("MADCODER_UPDATED_REEXEC") != "1":
         try:
-            from core.updater import updater
+            from core.updater import updater, reexec_current_process
             res = updater.check_and_apply_update(quick=True, sync_deps=True, force=False)
             if res.get("updated"):
                 print(f"🔄 [UPDATER] {res.get('message', 'Updated from GitHub.')} Restarting voice server...")
-                os.environ["MADCODER_UPDATED_REEXEC"] = "1"
-                os.execv(sys.executable, [sys.executable, *sys.argv])
+                reexec_current_process("--voice")
         except Exception:
             pass
 

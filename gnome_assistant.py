@@ -109,7 +109,7 @@ from core.runner import (
 
 from core.custom_models import custom_models_manager
 from core.model_limits import model_limit_fetcher
-from core.updater import updater, auto_update_enabled
+from core.updater import updater, auto_update_enabled, reexec_current_process
 from ui.css import CUSTOM_CSS, load_custom_css
 from ui.session_tab import SessionTab
 from ui.dialogs import AccountManagerDialog, ModelSelectorDialog, AddCustomModelDialog, TelegramConfigDialog, SettingsDialog
@@ -2863,11 +2863,7 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
     def _restart_application(self) -> None:
         """Saves session state and re-execs the desktop app with newly updated code."""
         self._on_window_close_request(None)
-        os.environ["MADCODER_UPDATED_REEXEC"] = "1"
-        appimage_path = os.environ.get("APPIMAGE", "")
-        if appimage_path and os.path.isfile(appimage_path) and os.access(appimage_path, os.X_OK):
-            os.execv(appimage_path, [appimage_path, *sys.argv[1:]])
-        os.execv(sys.executable, [sys.executable, *sys.argv])
+        reexec_current_process()
 
     def _start_update_poller(self) -> None:
         """Background GitHub update poller so downloaded apps sync automatically on push."""
