@@ -90,6 +90,25 @@ DEFAULT_MODEL_NAME: str = BUILTIN_MODELS[0][1]
 # Mutable active models list containing Built-in + User Custom Models
 AVAILABLE_MODELS: List[Tuple[str, str, str]] = list(BUILTIN_MODELS)
 _LAST_AGY_MODEL_REFRESH: float = 0.0
+_LAST_AGY_MODEL_EMAIL: str = ""
+
+
+def invalidate_agy_model_cache() -> None:
+    """Invalidates the cached `agy models` TTL so the next refresh queries live."""
+    global _LAST_AGY_MODEL_REFRESH, _LAST_AGY_MODEL_EMAIL
+    _LAST_AGY_MODEL_REFRESH = 0.0
+    _LAST_AGY_MODEL_EMAIL = ""
+
+
+def set_builtin_models(models: List[Tuple[str, str, str]], account_email: str = "") -> None:
+    """Replaces BUILTIN_MODELS & AVAILABLE_MODELS in-place from a pre-fetched list."""
+    global _LAST_AGY_MODEL_EMAIL
+    if not models:
+        return
+    BUILTIN_MODELS[:] = list(models)
+    sync_available_models()
+    if account_email:
+        _LAST_AGY_MODEL_EMAIL = account_email.strip().lower()
 
 
 def get_default_model() -> Tuple[str, str]:
@@ -111,11 +130,20 @@ def parse_agy_models_output(raw_output: str) -> List[Tuple[str, str, str]]:
         line = segment.strip()
         if not line or "Fetching available models" in line:
             continue
-        m = re.match(r"^([a-zA-Z0-9._:-]+)\s{2,}(.+?)\s*$", line)
-        if not m:
+        if line.startswith(("Error", "Warning", "Not ", "Sign ", "Signed ", "Usage", "No ")):
             continue
+        m = re.match(r"^([a-zA-Z0-9._:/-]+)(?:\t|\s{2,})(.+?)\s*$", line)
+        if not m:
+            # Handle long model IDs separated from display name by a single space
+            m = re.match(r"^([a-zA-Z0-9._:/-]+)\s+(.+?)\s*$", line)
+            if not m or not re.search(r"[-_.:/0-9]", m.group(1)):
+                continue
         m_id = m.group(1).strip()
         m_name = m.group(2).strip()
+        if m_id.endswith(":"):
+            continue
+        if m_id.lower() in ("id", "model", "model_id", "name") and m_name.lower() in ("name", "display name", "description"):
+            continue
         if not m_id or m_id in seen:
             continue
         seen.add(m_id)
@@ -128,11 +156,19 @@ def refresh_builtin_models_from_agy(
     force: bool = False,
     timeout: float = 12.0,
     ttl_seconds: float = 120.0,
+    account_email: str = "",
 ) -> List[Tuple[str, str, str]]:
     """Queries `agy models` and replaces BUILTIN_MODELS & AVAILABLE_MODELS in-place."""
-    global _LAST_AGY_MODEL_REFRESH
+    global _LAST_AGY_MODEL_REFRESH, _LAST_AGY_MODEL_EMAIL
     now = time.time()
-    if not force and _LAST_AGY_MODEL_REFRESH and (now - _LAST_AGY_MODEL_REFRESH) < ttl_seconds:
+    norm_email = (account_email or "").strip().lower()
+    email_changed = bool(norm_email and norm_email != _LAST_AGY_MODEL_EMAIL)
+    if (
+        not force
+        and not email_changed
+        and _LAST_AGY_MODEL_REFRESH
+        and (now - _LAST_AGY_MODEL_REFRESH) < ttl_seconds
+    ):
         return list(BUILTIN_MODELS)
 
     agy_bin = shutil.which("agy") or os.path.expanduser("~/.local/bin/agy")
@@ -153,6 +189,13 @@ def refresh_builtin_models_from_agy(
             BUILTIN_MODELS[:] = list(discovered)
             sync_available_models()
             _LAST_AGY_MODEL_REFRESH = now
+            if norm_email:
+                _LAST_AGY_MODEL_EMAIL = norm_email
+                try:
+                    from core.model_limits import model_limit_fetcher
+                    model_limit_fetcher.record_account_models(account_email, discovered)
+                except Exception:
+                    pass
     except Exception:
         pass
     return list(BUILTIN_MODELS)

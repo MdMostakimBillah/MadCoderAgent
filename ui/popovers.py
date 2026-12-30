@@ -221,7 +221,7 @@ def create_account_popover(
     box.set_margin_bottom(10)
     box.set_margin_start(10)
     box.set_margin_end(10)
-    box.set_size_request(300, -1)
+    box.set_size_request(350, -1)
 
     title_lbl = Gtk.Label(label="Accounts, Login & Model Limits")
     title_lbl.add_css_class("heading")
@@ -265,16 +265,28 @@ def create_account_popover(
             row = Adw.ActionRow()
             row.set_title(html.escape(email))
             lim_summary = ""
+            models_summary = ""
             try:
                 from core.model_limits import model_limit_fetcher
                 lim_summary = model_limit_fetcher.summarize_agy_data(
                     model_limit_fetcher.get_account_limits(email)
                 )
+                acct_models = model_limit_fetcher.get_account_models(email)
+                if acct_models:
+                    m_names = ", ".join(m.get("name") or m.get("id", "") for m in acct_models)
+                    models_summary = f"{len(acct_models)} models: {m_names}"
             except Exception:
                 lim_summary = ""
+                models_summary = ""
             base_sub = acc.get("tier", "Signed in") if email == active_email else "Standby account"
-            full_sub = f"{base_sub} • {lim_summary}" if lim_summary else base_sub
-            row.set_subtitle(html.escape(full_sub))
+            sub_parts = [base_sub]
+            if lim_summary:
+                sub_parts.append(lim_summary)
+            if models_summary:
+                sub_parts.append(models_summary)
+            if hasattr(row, "set_subtitle_lines"):
+                row.set_subtitle_lines(0)
+            row.set_subtitle(html.escape(" • ".join(sub_parts)))
             row.set_activatable(True)
 
             if email == active_email:

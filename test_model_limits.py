@@ -570,6 +570,199 @@ class TestAccountSwitchModelLimits(unittest.TestCase):
             self.assertEqual(fetcher._agy_cache.get("status"), "pending")
             self.assertEqual(fetcher._agy_cache.get("groups"), [])
 
+    def test_per_account_all_models_and_multigroup_summary(self):
+        from core import config as cfg
+        from core.model_limits import ModelLimitFetcher
+
+        orig_builtin = list(cfg.BUILTIN_MODELS)
+        orig_avail = list(cfg.AVAILABLE_MODELS)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                fetcher = ModelLimitFetcher(cache_path=Path(tmp) / "limits.json")
+                alice_models = [
+                    ("gemini-helium-high", "Gemini Helium (High)", ""),
+                    ("gemini-4-hydrogen-high", "Gemini Hydrogen (High)", ""),
+                ]
+                bob_all_models = [
+                    ("gemini-helium-high", "Gemini Helium (High)", ""),
+                    ("gemini-4-hydrogen-high", "Gemini Hydrogen (High)", ""),
+                    ("claude-sonnet-4-6", "Claude Sonnet 4.6", ""),
+                    ("claude-opus-4-6", "Claude Opus 4.6", ""),
+                    ("gpt-5", "GPT-5", ""),
+                ]
+                fetcher.record_account_models("alice@gmail.com", alice_models)
+                fetcher.record_account_models("bob@gmail.com", bob_all_models)
+
+                # Multi-group usage data for Bob (Gemini + Claude + GPT)
+                fetcher._agy_by_email["bob@gmail.com"]["groups"] = [
+                    {
+                        "name": "Gemini Models",
+                        "description": "Models within this group: Gemini Helium, Gemini Hydrogen",
+                        "min_remaining_pct": 90.0,
+                        "buckets": [{"window": "5h", "remaining_pct": 90.0}],
+                    },
+                    {
+                        "name": "Claude Models",
+                        "description": "Models within this group: Claude Sonnet 4.6, Claude Opus 4.6",
+                        "min_remaining_pct": 60.0,
+                        "buckets": [{"window": "5h", "remaining_pct": 60.0}],
+                    },
+                    {
+                        "name": "GPT Models",
+                        "description": "Models within this group: GPT-5",
+                        "min_remaining_pct": 100.0,
+                        "buckets": [{"window": "5h", "remaining_pct": 100.0}],
+                    },
+                ]
+
+                self.assertEqual(len(fetcher.get_account_models("alice@gmail.com")), 2)
+                self.assertEqual(len(fetcher.get_account_models("bob@gmail.com")), 5)
+
+                summary = fetcher.summarize_agy_data(fetcher.get_account_limits("bob@gmail.com"))
+                self.assertIn("Gemini: 5h 90%", summary)
+                self.assertIn("Claude: 5h 60%", summary)
+                self.assertIn("GPT: 5h 100%", summary)
+
+                # Per-account per-model quota matching
+                claude_lim = fetcher.get_account_model_limit("bob@gmail.com", "claude-sonnet-4-6", "Claude Sonnet 4.6")
+                self.assertEqual(claude_lim["badge"], "5h 60%")
+
+                # Switching active account to Bob immediately populates all 5 models into BUILTIN_MODELS
+                fetcher.on_active_account_switched("bob@gmail.com")
+                builtin_ids = [m[0] for m in cfg.BUILTIN_MODELS]
+                self.assertEqual(
+                    builtin_ids,
+                    ["gemini-helium-high", "gemini-4-hydrogen-high", "claude-sonnet-4-6", "claude-opus-4-6", "gpt-5"],
+                )
+
+                # format_limits_report lists each account's available models
+                acct_mgr = mock.MagicMock()
+                acct_mgr.get_accounts.return_value = [
+                    {"email": "alice@gmail.com", "is_active": False},
+                    {"email": "bob@gmail.com", "is_active": True},
+                ]
+                rows = fetcher.format_limits_report(
+                    limits_data={"agy": fetcher.get_account_limits("bob@gmail.com"), "providers": {}},
+                    account_mgr=acct_mgr,
+                )
+                joined = "\n".join(f"{k}: {v}" for k, v in rows)
+                self.assertIn("alice@gmail.com", joined)
+                self.assertIn("bob@gmail.com", joined)
+                self.assertIn("Claude Sonnet 4.6", joined)
+                self.assertIn("GPT-5", joined)
+        finally:
+            cfg.BUILTIN_MODELS[:] = orig_builtin
+            cfg.AVAILABLE_MODELS[:] = orig_avail
+
+    def test_fetch_all_accounts_models_and_limits_restores_active_keyring(self):
+        from core import config as cfg
+        from core.model_limits import ModelLimitFetcher
+
+        orig_builtin = list(cfg.BUILTIN_MODELS)
+        orig_avail = list(cfg.AVAILABLE_MODELS)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                fetcher = ModelLimitFetcher(cache_path=Path(tmp) / "limits.json")
+                current_secret = ['{"id_token_email":"alice@gmail.com"}']
+
+                acct_mgr = mock.MagicMock()
+                acct_mgr.get_active_email.return_value = "alice@gmail.com"
+                acct_mgr.get_keyring_secret.side_effect = lambda: (current_secret[0], json.loads(current_secret[0]))
+                acct_mgr.set_keyring_secret.side_effect = lambda raw: (current_secret.__setitem__(0, raw) or True)
+                acct_mgr.get_accounts.return_value = [
+                    {"email": "alice@gmail.com", "is_active": True, "raw_secret": '{"id_token_email":"alice@gmail.com"}'},
+                    {"email": "bob@gmail.com", "is_active": False, "raw_secret": '{"id_token_email":"bob@gmail.com"}'},
+                ]
+
+                def _fake_run(cmd, **_kwargs):
+                    active = json.loads(current_secret[0])["id_token_email"]
+                    sub = cmd[1] if len(cmd) > 1 else ""
+                    if sub == "login":
+                        return mock.MagicMock(returncode=0, stdout=f"Signed in as {active}\n", stderr="")
+                    if sub == "usage":
+                        if active == "bob@gmail.com":
+                            groups = [
+                                {"name": "Gemini Models", "description": "Gemini Helium, Gemini Hydrogen", "buckets": [{"window": "5h", "remaining_fraction": 0.8}]},
+                                {"name": "Claude Models", "description": "Claude Sonnet 4.6", "buckets": [{"window": "5h", "remaining_fraction": 0.9}]},
+                            ]
+                        else:
+                            groups = [
+                                {"name": "Gemini Models", "description": "Gemini Helium", "buckets": [{"window": "5h", "remaining_fraction": 0.5}]},
+                            ]
+                        return mock.MagicMock(returncode=0, stdout=json.dumps({"command": {"data": {"groups": groups}}}), stderr="")
+                    if sub == "models":
+                        if active == "bob@gmail.com":
+                            out = "gemini-helium-high        Gemini Helium (High)\nclaude-sonnet-4-6         Claude Sonnet 4.6\ngpt-5                     GPT-5\n"
+                        else:
+                            out = "gemini-helium-high        Gemini Helium (High)\n"
+                        return mock.MagicMock(returncode=0, stdout=out, stderr="")
+                    return mock.MagicMock(returncode=1, stdout="", stderr="")
+
+                with mock.patch("core.model_limits.shutil.which", return_value="/usr/bin/agy"), \
+                     mock.patch("core.model_limits.os.path.exists", return_value=True), \
+                     mock.patch("core.config.shutil.which", return_value="/usr/bin/agy"), \
+                     mock.patch("core.config.os.path.exists", return_value=True), \
+                     mock.patch("core.model_limits.subprocess.run", side_effect=_fake_run), \
+                     mock.patch("core.config.subprocess.run", side_effect=_fake_run):
+                    res = fetcher.fetch_all_accounts_models_and_limits(acct_mgr)
+
+                # Keyring must be restored back to Alice
+                self.assertEqual(json.loads(current_secret[0])["id_token_email"], "alice@gmail.com")
+                self.assertIn("alice@gmail.com", res)
+                self.assertIn("bob@gmail.com", res)
+                self.assertEqual(len(fetcher.get_account_models("alice@gmail.com")), 1)
+                self.assertEqual(len(fetcher.get_account_models("bob@gmail.com")), 3)
+                self.assertEqual([m[0] for m in cfg.BUILTIN_MODELS], ["gemini-helium-high"])
+        finally:
+            cfg.BUILTIN_MODELS[:] = orig_builtin
+            cfg.AVAILABLE_MODELS[:] = orig_avail
+
+    def test_account_manager_dialog_shows_each_account_all_models(self):
+        import gi
+        gi.require_version("Gtk", "4.0")
+        gi.require_version("Adw", "1")
+        from gi.repository import Adw
+        from core.model_limits import model_limit_fetcher
+        from ui.dialogs import AccountManagerDialog
+
+        with mock.patch.object(
+            model_limit_fetcher,
+            "_agy_by_email",
+            {
+                "alice@gmail.com": {
+                    "email": "alice@gmail.com",
+                    "groups": [{"name": "Gemini Models", "buckets": [{"window": "5h", "remaining_pct": 80.0}]}],
+                    "models": [{"id": "gemini-helium-high", "name": "Gemini Helium (High)", "description": ""}],
+                },
+                "bob@gmail.com": {
+                    "email": "bob@gmail.com",
+                    "groups": [
+                        {"name": "Gemini Models", "buckets": [{"window": "5h", "remaining_pct": 95.0}]},
+                        {"name": "Claude Models", "buckets": [{"window": "5h", "remaining_pct": 70.0}]},
+                    ],
+                    "models": [
+                        {"id": "gemini-helium-high", "name": "Gemini Helium (High)", "description": ""},
+                        {"id": "claude-sonnet-4-6", "name": "Claude Sonnet 4.6", "description": ""},
+                        {"id": "gpt-5", "name": "GPT-5", "description": ""},
+                    ],
+                },
+            },
+        ):
+            mgr = mock.MagicMock()
+            mgr.get_active_email.return_value = "alice@gmail.com"
+            mgr.is_model_quota_exceeded.return_value = False
+            mgr.get_accounts.return_value = [
+                {"email": "alice@gmail.com", "is_active": True, "model_quotas": {}},
+                {"email": "bob@gmail.com", "is_active": False, "model_quotas": {}, "last_used": "2026-12-30"},
+            ]
+            dlg = AccountManagerDialog(account_mgr=mgr)
+            self.assertEqual(len(dlg._rendered_rows), 2)
+            self.assertIsInstance(dlg._rendered_rows[0], Adw.ExpanderRow)
+            self.assertIsInstance(dlg._rendered_rows[1], Adw.ExpanderRow)
+            self.assertIn("1 model", dlg._rendered_rows[0].get_subtitle())
+            self.assertIn("3 models", dlg._rendered_rows[1].get_subtitle())
+            self.assertTrue(dlg._rendered_rows[1].get_expanded())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -195,7 +195,8 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
         # Check and resume interrupted task if crashed or power was lost
         GLib.idle_add(self._check_and_resume_crashed_instruction)
         # Warm latest `agy models`, live model limits, and downloaded fonts asynchronously in background
-        threading.Thread(target=lambda: refresh_builtin_models_from_agy(timeout=12.0), daemon=True).start()
+        active_email = self.account_manager.get_active_email() if self.account_manager else ""
+        threading.Thread(target=lambda: refresh_builtin_models_from_agy(timeout=12.0, account_email=active_email), daemon=True).start()
         threading.Thread(target=lambda: settings_manager.fetch_downloaded_fonts(auto_save=True), daemon=True).start()
         threading.Thread(target=self._warm_model_limits_worker, daemon=True).start()
 
@@ -1242,7 +1243,13 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
             self._on_change_model_clicked()
             return
         elif target_cmd == "__ACCOUNTS__":
-            self._on_account_btn_clicked()
+            self._on_manage_accounts_dialog()
+            if from_telegram:
+                rows = model_limit_fetcher.format_limits_report(account_mgr=self.account_manager)
+                self._sync_immediate_reply(
+                    from_telegram,
+                    "Connected Accounts & Models:\n" + "\n".join(f"{k}: {v}" for k, v in rows),
+                )
             return
         elif target_cmd == "__LOGIN__":
             self._handle_login_command(target_tab, from_telegram=from_telegram)
@@ -1453,6 +1460,7 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
                 account_mgr=self.account_manager,
             )
             GLib.idle_add(self._refresh_sidebar_limit_badge)
+            GLib.idle_add(self._sync_model_menu_label)
         except Exception:
             pass
 
@@ -1499,6 +1507,7 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
                 TerminalRenderer.insert_text(tab.term_buffer, tab.term_view, f"{msg}\n\n", tag)
                 if ok:
                     self.sidebar.update_runtime_state(self.engine.execution_mode, self.engine.model_name, self.engine.cwd)
+                    self._sync_model_menu_label()
                     if getattr(self, "account_btn_lbl", None):
                         self.account_btn_lbl.set_text(email or "Signed In")
                     self._refresh_sidebar_limit_badge()
@@ -1559,7 +1568,7 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
             )
             if active_info.get("badge"):
                 rows.append(("Active Limit", active_info["badge"]))
-            rows.extend(model_limit_fetcher.format_limits_report(limits_data))
+            rows.extend(model_limit_fetcher.format_limits_report(limits_data, account_mgr=self.account_manager))
 
             if want_credits:
                 rows.append(("Billing", "Antigravity credits are billed via Google; external APIs via their consoles"))
@@ -1723,18 +1732,26 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
                 account_mgr=self.account_manager,
             )
             agy_summary = model_limit_fetcher.summarize_agy_data(limits_data.get("agy") or {})
+            acct_models = model_limit_fetcher.get_account_models(email)
             info = model_limit_fetcher.get_model_limit_info(
                 self.engine.model_id, self.engine.model_name
             )
             detail = info.get("badge") or agy_summary or (limits_data.get("agy") or {}).get("message", "")
+            models_txt = f"{len(acct_models)} models: {', '.join(m['name'] for m in acct_models)}" if acct_models else ""
 
             def _done():
                 self._refresh_sidebar_limit_badge()
-                summary_line = f"✓ {email} limits: {detail}\n\n" if detail else "\n"
+                self._sync_model_menu_label()
+                parts = []
+                if detail:
+                    parts.append(f"✓ {email} limits: {detail}")
+                if models_txt:
+                    parts.append(f"✓ {email} available ({models_txt})")
+                summary_line = ("\n".join(parts) + "\n\n") if parts else "\n"
                 TerminalRenderer.insert_text(tab.term_buffer, tab.term_view, summary_line, "status_ok")
                 self._sync_immediate_reply(
                     from_telegram,
-                    f"{msg}\n{email} limits: {detail}" if detail else msg,
+                    f"{msg}\n" + "\n".join(parts) if parts else msg,
                 )
                 return False
 

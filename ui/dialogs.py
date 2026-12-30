@@ -61,8 +61,16 @@ class AccountManagerDialog(Adw.PreferencesDialog):
         # 1. Connected Accounts Group
         self.accounts_group = Adw.PreferencesGroup(
             title="Connected Google Accounts",
-            description="Switch between Gmail accounts with 1 click when quota limit is reached.",
+            description="Each account displays all available models and live quota. Switch with 1 click.",
         )
+        if hasattr(self.accounts_group, "set_header_suffix"):
+            self._fetch_all_accounts_btn = Gtk.Button(label="↻ Refresh All Accounts")
+            self._fetch_all_accounts_btn.add_css_class("flat")
+            self._fetch_all_accounts_btn.set_tooltip_text(
+                "Fetch live available models and quota limits for every connected Google account"
+            )
+            self._fetch_all_accounts_btn.connect("clicked", self._on_fetch_all_accounts_clicked)
+            self.accounts_group.set_header_suffix(self._fetch_all_accounts_btn)
         page.add(self.accounts_group)
         self._rebuild_account_rows()
 
@@ -165,51 +173,99 @@ class AccountManagerDialog(Adw.PreferencesDialog):
             is_all_quota = acc.get("quota_exceeded", False)
             model_quotas = acc.get("model_quotas", {})
             limited_models = [m for m, v in model_quotas.items() if v.get("exceeded")]
+            acct_models = model_limit_fetcher.get_account_models(email)
 
-            row = Adw.ActionRow()
-            row.set_title(html.escape(email))
+            exp = Adw.ExpanderRow()
+            exp.set_title(html.escape(email))
+            exp.set_expanded(True)
 
             lim_summary = model_limit_fetcher.summarize_agy_data(
                 model_limit_fetcher.get_account_limits(email)
             )
+            model_count_txt = (
+                f"{len(acct_models)} model{'s' if len(acct_models) != 1 else ''}"
+                if acct_models
+                else "Models not fetched yet"
+            )
+            sub_parts: List[str] = []
             if is_all_quota:
-                sub = "Quota Warning: All Models Quota Limit Reached"
-                if lim_summary:
-                    sub += f" • {lim_summary}"
+                sub_parts.append("Quota Warning: All Models Limit Reached")
             elif limited_models:
                 builtin_names = {m[0]: m[1] for m in BUILTIN_MODELS}
                 m_list = ", ".join(builtin_names.get(m, m) for m in limited_models)
-                sub = f"Quota Limit: {m_list} • (Other models active)"
-                if lim_summary:
-                    sub += f" • {lim_summary}"
+                sub_parts.append(f"Quota Limit: {m_list} (Other models active)")
             elif is_active:
-                sub = "Active in GNOME Keyring"
-                if lim_summary:
-                    sub += f" • {lim_summary}"
+                sub_parts.append("Active in GNOME Keyring")
             else:
-                sub = f"Standby • {lim_summary}" if lim_summary else f"Standby • Last used: {acc.get('last_used', 'N/A')}"
-            row.set_subtitle(html.escape(sub))
+                sub_parts.append(f"Standby • Last used: {acc.get('last_used', 'N/A')}")
+            sub_parts.append(model_count_txt)
+            if lim_summary:
+                sub_parts.append(lim_summary)
+            exp.set_subtitle(html.escape(" • ".join(sub_parts)))
 
             if is_active:
-                badge = Gtk.Label(label="● Active")
+                badge = Gtk.Label(label="● Active", valign=Gtk.Align.CENTER)
                 badge.add_css_class("pulse-dot")
-                row.add_suffix(badge)
+                exp.add_suffix(badge)
             else:
                 switch_btn = Gtk.Button(label="Switch", valign=Gtk.Align.CENTER)
                 switch_btn.add_css_class("suggested-action")
                 switch_btn.set_tooltip_text(f"Switch to {email} with 1 click")
                 switch_btn.connect("clicked", self._create_switch_handler(email))
-                row.add_suffix(switch_btn)
+                exp.add_suffix(switch_btn)
 
             if len(accounts) > 1 and not is_active:
                 del_btn = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER)
                 del_btn.add_css_class("flat")
                 del_btn.set_tooltip_text(f"Remove {email}")
                 del_btn.connect("clicked", self._create_remove_handler(email))
-                row.add_suffix(del_btn)
+                exp.add_suffix(del_btn)
 
-            self.accounts_group.add(row)
-            self._rendered_rows.append(row)
+            if acct_models:
+                for m in acct_models:
+                    mid = m.get("id", "")
+                    mname = m.get("name", mid)
+                    mlim = model_limit_fetcher.get_account_model_limit(email, mid, mname)
+                    is_m_exhausted = bool(
+                        mlim.get("is_exhausted")
+                        or self.account_mgr.is_model_quota_exceeded(email, mid)
+                    )
+                    m_sub_parts: List[str] = []
+                    if m.get("inferred"):
+                        m_sub_parts.append("From quota group (click '↻ Refresh All Accounts' for exact IDs)")
+                    elif mid:
+                        m_sub_parts.append(mid)
+                    if mlim.get("group_name"):
+                        m_sub_parts.append(mlim["group_name"])
+                    if is_m_exhausted:
+                        m_sub_parts.append("Quota Limit Reached")
+                    elif mlim.get("detail") and "not fetched yet" not in mlim["detail"].lower():
+                        m_sub_parts.append(mlim["detail"])
+
+                    mrow = Adw.ActionRow(
+                        title=html.escape(mname),
+                        subtitle=html.escape(" • ".join(m_sub_parts)),
+                    )
+                    badge_txt = mlim.get("badge") or ("LIMIT" if is_m_exhausted else "")
+                    if badge_txt:
+                        mbadge = Gtk.Label(label=badge_txt, valign=Gtk.Align.CENTER)
+                        if is_m_exhausted:
+                            mbadge.add_css_class("model-quota-exhausted-badge")
+                        elif mlim.get("is_low"):
+                            mbadge.add_css_class("model-quota-low-badge")
+                        else:
+                            mbadge.add_css_class("model-quota-ok-badge")
+                        mrow.add_suffix(mbadge)
+                    exp.add_row(mrow)
+            else:
+                empty_mrow = Adw.ActionRow(
+                    title="Available models not cached yet",
+                    subtitle="Click '↻ Refresh All Accounts' above or Switch to this account to load all models",
+                )
+                exp.add_row(empty_mrow)
+
+            self.accounts_group.add(exp)
+            self._rendered_rows.append(exp)
 
     def _create_switch_handler(self, email: str):
         def _handler(_):
@@ -269,7 +325,7 @@ class AccountManagerDialog(Adw.PreferencesDialog):
             except Exception:
                 pass
         self._limit_rows = []
-        rows = model_limit_fetcher.format_limits_report()
+        rows = model_limit_fetcher.format_limits_report(account_mgr=self.account_mgr)
         if not rows:
             r = Adw.ActionRow(
                 title="No cached quota data yet",
@@ -282,6 +338,37 @@ class AccountManagerDialog(Adw.PreferencesDialog):
             r = Adw.ActionRow(title=html.escape(str(k)), subtitle=html.escape(str(v)))
             self.limits_group.add(r)
             self._limit_rows.append(r)
+
+    def _on_fetch_all_accounts_clicked(self, _):
+        if hasattr(self, "_fetch_all_accounts_btn"):
+            self._fetch_all_accounts_btn.set_sensitive(False)
+            self._fetch_all_accounts_btn.set_label("Fetching All...")
+        self.status_lbl.set_markup(
+            "<span color='#79b7ee'>Fetching available models &amp; limits across all connected accounts...</span>"
+        )
+
+        def _worker():
+            res = model_limit_fetcher.fetch_all_accounts_models_and_limits(self.account_mgr)
+
+            def _done():
+                if hasattr(self, "_fetch_all_accounts_btn"):
+                    self._fetch_all_accounts_btn.set_sensitive(True)
+                    self._fetch_all_accounts_btn.set_label("↻ Refresh All Accounts")
+                self._rebuild_account_rows()
+                self._rebuild_limit_rows()
+                self.status_lbl.set_markup(
+                    f"<span color='#54d19b'>[OK] Refreshed models &amp; quotas for {len(res)} account(s).</span>"
+                )
+                if self.on_limits_updated_cb:
+                    try:
+                        self.on_limits_updated_cb()
+                    except Exception:
+                        pass
+                return False
+
+            GLib.idle_add(_done)
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def _refresh_limits_async(self, force: bool = True):
         if hasattr(self, "_acc_fetch_limits_btn"):
@@ -838,7 +925,7 @@ class ModelSelectorDialog(Adw.PreferencesDialog):
     def _update_limits_summary_row(self):
         if not hasattr(self, "_limits_row"):
             return
-        rows = model_limit_fetcher.format_limits_report()
+        rows = model_limit_fetcher.format_limits_report(account_mgr=self.account_mgr)
         if rows:
             summary = " • ".join(f"{k}: {v}" for k, v in rows[:2])
             self._limits_row.set_subtitle(html.escape(summary[:220]))
@@ -933,7 +1020,8 @@ class ModelSelectorDialog(Adw.PreferencesDialog):
 
         def _worker():
             before = [m[0] for m in BUILTIN_MODELS]
-            refresh_builtin_models_from_agy(force=True, timeout=12.0)
+            active_email = self.account_mgr.get_active_email() if self.account_mgr else ""
+            refresh_builtin_models_from_agy(force=True, timeout=12.0, account_email=active_email)
             after = [m[0] for m in BUILTIN_MODELS]
 
             def _apply():
@@ -971,15 +1059,29 @@ class ModelSelectorDialog(Adw.PreferencesDialog):
         # 1. Built-in Antigravity Reasoning Models Group
         # -------------------------------------------------------------
         if self._filter_mode in ("all", "builtin"):
+            all_builtin_models = list(BUILTIN_MODELS)
+            if active_email:
+                seen_ids = {m[0] for m in all_builtin_models}
+                for cm in model_limit_fetcher.get_account_models(active_email, include_group_fallback=False):
+                    cid = cm.get("id", "")
+                    if cid and cid not in seen_ids:
+                        seen_ids.add(cid)
+                        all_builtin_models.append((cid, cm.get("name", cid), cm.get("description", "Available Antigravity CLI model")))
+
             filtered_builtins = [
                 (mid, mname, mdesc)
-                for mid, mname, mdesc in BUILTIN_MODELS
+                for mid, mname, mdesc in all_builtin_models
                 if self._matches_query(mid, mname, mdesc, "antigravity", "builtin")
             ]
             if filtered_builtins or not self._search_query:
+                builtin_desc = (
+                    f"Account: {active_email} • {len(all_builtin_models)} available models (synced via `agy models`)."
+                    if active_email
+                    else "Active Antigravity CLI models (automatically synced via `agy models`)."
+                )
                 builtin_group = Adw.PreferencesGroup(
                     title="Antigravity Reasoning Models (Latest &amp; Built-in)",
-                    description="Active Antigravity CLI models (automatically synced via `agy models`).",
+                    description=html.escape(builtin_desc),
                 )
                 if hasattr(builtin_group, "set_header_suffix"):
                     hdr_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4, valign=Gtk.Align.CENTER)

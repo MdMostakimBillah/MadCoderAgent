@@ -888,10 +888,11 @@ async def cmd_limits(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
     wait_msg = await update.message.reply_text("⏳ Fetching live model limits & quotas...")
     probe = bool(context.args and context.args[0].lower() in ("probe", "full", "all"))
+    acc_mgr = AntigravityAccountManager()
     limits_data = await asyncio.to_thread(
-        model_limit_fetcher.fetch_all_limits, True, probe
+        model_limit_fetcher.fetch_all_limits, True, probe, acc_mgr
     )
-    rows = model_limit_fetcher.format_limits_report(limits_data)
+    rows = model_limit_fetcher.format_limits_report(limits_data, account_mgr=acc_mgr)
     active_info = model_limit_fetcher.get_model_limit_info(state.model, state.model_name)
 
     lines = [
@@ -909,6 +910,38 @@ async def cmd_limits(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         await wait_msg.edit_text("\n".join(lines), parse_mode=ParseMode.HTML)
     except Exception:
         await update.message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
+
+
+async def cmd_accounts(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Handle /accounts command: Show each connected account and all its available models."""
+    if not is_authorized(update.effective_user.id if update.effective_user else 0):
+        await reject_unauthorized(update)
+        return
+
+    acc_mgr = AntigravityAccountManager()
+    accounts = acc_mgr.get_accounts()
+    if not accounts:
+        await update.message.reply_text("ℹ️ No Google Antigravity accounts connected yet. Run /login.")
+        return
+
+    lines = ["👤 <b>Connected Accounts &amp; Available Models</b>\n"]
+    for acc in accounts:
+        em = acc.get("email", "")
+        tag = "● Active" if acc.get("is_active") else "Standby"
+        models = model_limit_fetcher.get_account_models(em)
+        q_sum = model_limit_fetcher.summarize_agy_data(model_limit_fetcher.get_account_limits(em))
+        lines.append(f"<b>{html.escape(em)}</b> (<i>{tag}</i>)")
+        if q_sum:
+            lines.append(f"  Quota: <code>{html.escape(q_sum)}</code>")
+        if models:
+            lines.append(f"  Available Models ({len(models)}):")
+            for m in models:
+                lines.append(f"   • {html.escape(m.get('name') or m.get('id', ''))} (<code>{html.escape(m.get('id', ''))}</code>)")
+        else:
+            lines.append("  <i>Models not fetched yet (run /limits after switching to this account)</i>")
+        lines.append("")
+
+    await update.message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
 
 
 async def cmd_login(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1626,6 +1659,7 @@ def main() -> None:
     application.add_handler(CommandHandler("limits", cmd_limits))
     application.add_handler(CommandHandler("usage", cmd_limits))
     application.add_handler(CommandHandler("quota", cmd_limits))
+    application.add_handler(CommandHandler("accounts", cmd_accounts))
     application.add_handler(CommandHandler("login", cmd_login))
     application.add_handler(CommandHandler("addapi", cmd_addapi))
     application.add_handler(CommandHandler("addmodel", cmd_addmodel))

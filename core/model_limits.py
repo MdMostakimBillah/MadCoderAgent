@@ -30,7 +30,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
-from core.config import BASE_DIR, DATA_DIR, BUILTIN_MODELS, get_extended_env
+from core.config import (
+    BASE_DIR,
+    DATA_DIR,
+    BUILTIN_MODELS,
+    get_extended_env,
+    invalidate_agy_model_cache,
+    parse_agy_models_output,
+    refresh_builtin_models_from_agy,
+    set_builtin_models,
+)
 
 logger = logging.getLogger("ModelLimits")
 
@@ -178,6 +187,102 @@ class ModelLimitFetcher:
         except Exception:
             pass
 
+    @staticmethod
+    def _normalize_models_list(models: Any) -> List[Dict[str, str]]:
+        """Normalizes tuples or dicts into [{'id', 'name', 'description'}, ...] without dropping entries."""
+        out: List[Dict[str, str]] = []
+        seen = set()
+        for item in models or []:
+            if isinstance(item, dict):
+                mid = str(item.get("id") or "").strip()
+                mname = str(item.get("name") or mid).strip()
+                mdesc = str(item.get("description") or "").strip()
+            elif isinstance(item, (tuple, list)) and len(item) >= 2:
+                mid = str(item[0] or "").strip()
+                mname = str(item[1] or mid).strip()
+                mdesc = str(item[2] or "").strip() if len(item) > 2 else ""
+            else:
+                continue
+            if not mid or mid in seen:
+                continue
+            seen.add(mid)
+            out.append({"id": mid, "name": mname, "description": mdesc})
+        return out
+
+    @staticmethod
+    def _extract_models_from_groups(groups: List[Dict[str, Any]]) -> List[Dict[str, str]]:
+        """Extracts model family names from `agy usage --json` group descriptions as fallback."""
+        out: List[Dict[str, str]] = []
+        seen = set()
+        for grp in groups or []:
+            if not isinstance(grp, dict):
+                continue
+            gname = str(grp.get("name") or "").strip()
+            desc = str(grp.get("description") or "").strip()
+            m = re.search(r"Models(?:\s+within\s+this\s+group)?\s*:\s*(.+)$", desc, re.IGNORECASE)
+            if not m:
+                continue
+            raw_list = m.group(1).strip().rstrip(".")
+            for part in raw_list.split(","):
+                name = part.strip()
+                if not name:
+                    continue
+                key = name.lower()
+                if key in seen:
+                    continue
+                seen.add(key)
+                slug = re.sub(r"[^a-z0-9]+", "-", key).strip("-")
+                out.append({
+                    "id": slug,
+                    "name": name,
+                    "description": gname or "Antigravity model group",
+                    "inferred": True,
+                })
+        return out
+
+    def record_account_models(self, email: str, models: Any) -> None:
+        """Stores all available Antigravity models for a specific Google account."""
+        key = self._norm_email(email)
+        norm_models = self._normalize_models_list(models)
+        if not key or not norm_models:
+            return
+        now = time.time()
+        with self._lock:
+            existing = dict(self._agy_by_email.get(key) or {})
+            if not existing:
+                existing = {
+                    "installed": True,
+                    "logged_in": True,
+                    "email": (email or "").strip(),
+                    "status": "ok",
+                    "groups": [],
+                }
+            existing["models"] = norm_models
+            existing["models_fetched_at"] = now
+            self._agy_by_email[key] = existing
+            if self._norm_email(self._agy_cache.get("email", "")) == key:
+                self._agy_cache["models"] = list(norm_models)
+                self._agy_cache["models_fetched_at"] = now
+            self._save_cache()
+
+    def get_account_models(self, email: str, include_group_fallback: bool = True) -> List[Dict[str, str]]:
+        """Returns all known available models for a specific account."""
+        entry = self.get_account_limits(email)
+        stored = self._normalize_models_list(entry.get("models") or [])
+        groups = entry.get("groups") or []
+        if stored:
+            if include_group_fallback and groups:
+                # If usage groups list any extra model family not represented in stored models, include it
+                stored_hay = " ".join(f"{m['id']} {m['name']}".lower() for m in stored)
+                for inferred in self._extract_models_from_groups(groups):
+                    iname = inferred["name"].lower()
+                    if iname not in stored_hay:
+                        stored.append(inferred)
+            return stored
+        if include_group_fallback and groups:
+            return self._extract_models_from_groups(groups)
+        return []
+
     def get_account_limits(self, email: str) -> Dict[str, Any]:
         """Returns the last fetched Antigravity quota payload for a specific email."""
         key = self._norm_email(email)
@@ -192,14 +297,8 @@ class ModelLimitFetcher:
         return {}
 
     @staticmethod
-    def summarize_agy_data(agy_data: Dict[str, Any]) -> str:
-        """Builds a compact human-readable quota summary like '5h 26% · wk 81%'."""
-        if not isinstance(agy_data, dict):
-            return ""
-        groups = agy_data.get("groups") or []
-        if not groups:
-            return ""
-        buckets = groups[0].get("buckets") or []
+    def _format_group_buckets_compact(grp: Dict[str, Any]) -> str:
+        buckets = grp.get("buckets") or []
         parts: List[str] = []
         for b in buckets:
             win = str(b.get("window") or b.get("name", ""))
@@ -208,21 +307,45 @@ class ModelLimitFetcher:
             parts.append(f"{short_w} {pct}%")
         if parts:
             return " · ".join(parts)
-        min_pct = agy_data.get("groups", [{}])[0].get("min_remaining_pct")
+        min_pct = grp.get("min_remaining_pct")
         if min_pct is not None:
             return f"{int(round(float(min_pct)))}% left"
         return ""
+
+    @classmethod
+    def summarize_agy_data(cls, agy_data: Dict[str, Any]) -> str:
+        """Builds a compact human-readable quota summary across all model groups."""
+        if not isinstance(agy_data, dict):
+            return ""
+        groups = agy_data.get("groups") or []
+        if not groups:
+            return ""
+        if len(groups) == 1:
+            return cls._format_group_buckets_compact(groups[0])
+        group_summaries: List[str] = []
+        for grp in groups:
+            if not isinstance(grp, dict):
+                continue
+            bucket_str = cls._format_group_buckets_compact(grp)
+            if not bucket_str:
+                continue
+            gname = str(grp.get("name") or "Models").strip()
+            short_g = re.sub(r"\s+models$", "", gname, flags=re.IGNORECASE).strip() or gname
+            group_summaries.append(f"{short_g}: {bucket_str}")
+        return " | ".join(group_summaries)
 
     def on_active_account_switched(self, email: str) -> None:
         """Clears stale previous-account limits immediately when active Google account changes."""
         clean_email = (email or "").strip()
         key = self._norm_email(clean_email)
+        invalidate_agy_model_cache()
         with self._lock:
             installed = bool(self._agy_cache.get("installed", True))
             # Bump epoch so any older in-flight fetch cannot overwrite the new account's cache
             self._agy_switch_epoch += 1
             # Force next fetch_agy_limits(...) to hit live CLI rather than stale TTL cache
             self._agy_fetched_at = 0.0
+            cached_models = (self._agy_by_email.get(key) or {}).get("models") if key else None
             if not key:
                 self._agy_cache = {
                     "installed": installed,
@@ -231,6 +354,7 @@ class ModelLimitFetcher:
                     "status": "logged_out",
                     "message": "Not signed in to Antigravity. Click 'Sign in with Google' or run /login.",
                     "groups": [],
+                    "models": [],
                     "fetched_at": 0.0,
                 }
             else:
@@ -241,9 +365,14 @@ class ModelLimitFetcher:
                     "status": "pending",
                     "message": f"Fetching live quota for {clean_email}...",
                     "groups": [],
+                    "models": list(cached_models or []),
                     "fetched_at": 0.0,
                 }
             self._save_cache()
+        if cached_models:
+            tuples = [(m["id"], m["name"], m.get("description", "")) for m in self._normalize_models_list(cached_models)]
+            if tuples:
+                set_builtin_models(tuples, account_email=clean_email)
 
     # ------------------------------------------------------------------
     # 1. Antigravity CLI (`agy usage --json`) Live Quota Fetcher
@@ -440,9 +569,13 @@ class ModelLimitFetcher:
             with self._lock:
                 if self._agy_switch_epoch != start_epoch:
                     return res
-                self._agy_cache = res
                 if res_email:
+                    prev_entry = self._agy_by_email.get(self._norm_email(res_email)) or {}
+                    if prev_entry.get("models"):
+                        res["models"] = list(prev_entry["models"])
+                        res["models_fetched_at"] = prev_entry.get("models_fetched_at", 0.0)
                     self._agy_by_email[self._norm_email(res_email)] = dict(res)
+                self._agy_cache = res
                 self._agy_fetched_at = now
                 self._save_cache()
 
@@ -485,9 +618,17 @@ class ModelLimitFetcher:
         if not groups:
             return None
         hay_m = f"{model_id} {display_name}".lower()
+        base_name = re.sub(r"\s*\([^)]*\)\s*$", "", display_name or "").strip().lower()
         for grp in groups:
             grp_hay = f"{grp.get('name', '')} {grp.get('description', '')}".lower()
-            for kw in ("gemini", "hydrogen", "claude", "sonnet", "opus", "haiku", "gpt", "openai"):
+            if base_name and len(base_name) >= 3 and base_name in grp_hay:
+                return grp
+            for kw in (
+                "gemini", "helium", "hydrogen", "neon", "carbon", "argon",
+                "claude", "sonnet", "opus", "haiku",
+                "gpt", "openai", "o1", "o3", "o4",
+                "deepseek", "llama", "qwen", "grok",
+            ):
                 if kw in hay_m and kw in grp_hay:
                     return grp
         if len(groups) == 1:
@@ -801,6 +942,177 @@ class ModelLimitFetcher:
     # ------------------------------------------------------------------
     # 4. Unified Fetch-All & Model Lookup
     # ------------------------------------------------------------------
+    def _parse_agy_usage_groups(self, parsed: Dict[str, Any]) -> Tuple[str, List[Dict[str, Any]]]:
+        cmd_data = (parsed.get("command") or {}).get("data") or {}
+        raw_groups = cmd_data.get("groups") or []
+        norm_groups: List[Dict[str, Any]] = []
+        for grp in raw_groups:
+            if not isinstance(grp, dict):
+                continue
+            g_name = str(grp.get("name") or "Antigravity Models")
+            g_desc = str(grp.get("description") or "")
+            buckets_out: List[Dict[str, Any]] = []
+            min_frac: Optional[float] = None
+            for b in grp.get("buckets") or []:
+                if not isinstance(b, dict):
+                    continue
+                try:
+                    frac = float(b.get("remaining_fraction", 1.0))
+                except (TypeError, ValueError):
+                    frac = 1.0
+                frac = max(0.0, min(1.0, frac))
+                if min_frac is None or frac < min_frac:
+                    min_frac = frac
+                pct = round(frac * 100.0, 1)
+                reset_iso = str(b.get("reset_time") or "")
+                buckets_out.append({
+                    "id": str(b.get("id") or ""),
+                    "name": str(b.get("name") or ""),
+                    "window": str(b.get("window") or ""),
+                    "remaining_fraction": frac,
+                    "remaining_pct": pct,
+                    "reset_time": reset_iso,
+                    "reset_human": _parse_iso_reset(reset_iso),
+                    "description": str(b.get("description") or ""),
+                })
+            norm_groups.append({
+                "name": g_name,
+                "description": g_desc,
+                "min_remaining_pct": round((min_frac if min_frac is not None else 1.0) * 100.0, 1),
+                "buckets": buckets_out,
+            })
+        return str(cmd_data.get("description") or "Live Antigravity quota fetched."), norm_groups
+
+    def _fetch_agy_snapshot_direct(self, agy_bin: str, expected_email: str = "", timeout: float = 15.0) -> Optional[Dict[str, Any]]:
+        """Queries `agy usage --json` and `agy models` for the currently active keyring credential."""
+        now = time.time()
+        email = expected_email
+        try:
+            st_proc = subprocess.run(
+                [agy_bin, "login", "--status"],
+                capture_output=True, text=True, timeout=6.0, env=get_extended_env(),
+            )
+            st_out = ((st_proc.stdout or "") + "\n" + (st_proc.stderr or "")).strip()
+            if st_proc.returncode != 0:
+                return None
+            m_em = re.search(r"([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})", st_out)
+            if m_em:
+                email = m_em.group(1)
+        except Exception:
+            pass
+
+        groups: List[Dict[str, Any]] = []
+        desc_msg = "Live Antigravity quota fetched."
+        try:
+            u_proc = subprocess.run(
+                [agy_bin, "usage", "--json"],
+                capture_output=True, text=True, timeout=timeout, env=get_extended_env(),
+            )
+            parsed = _extract_json_object((u_proc.stdout or "") + "\n" + (u_proc.stderr or ""))
+            if parsed:
+                desc_msg, groups = self._parse_agy_usage_groups(parsed)
+        except Exception:
+            pass
+
+        models_norm: List[Dict[str, str]] = []
+        try:
+            m_proc = subprocess.run(
+                [agy_bin, "models"],
+                capture_output=True, text=True, timeout=timeout, env=get_extended_env(),
+            )
+            models_norm = self._normalize_models_list(
+                parse_agy_models_output(m_proc.stdout or m_proc.stderr or "")
+            )
+        except Exception:
+            pass
+
+        if not email:
+            return None
+        return {
+            "installed": True,
+            "logged_in": True,
+            "email": email,
+            "status": "ok",
+            "message": desc_msg,
+            "groups": groups,
+            "models": models_norm,
+            "models_fetched_at": now if models_norm else 0.0,
+            "fetched_at": now,
+        }
+
+    def fetch_all_accounts_models_and_limits(
+        self,
+        account_mgr: Any,
+        timeout: float = 15.0,
+    ) -> Dict[str, Dict[str, Any]]:
+        """Refreshes live available models & quotas for every connected Google account, restoring the active account afterwards."""
+        results: Dict[str, Dict[str, Any]] = {}
+        if not account_mgr:
+            return results
+
+        active_email = (account_mgr.get_active_email() or "").strip()
+        active_res = self.fetch_agy_limits(force=True, timeout=timeout, account_mgr=account_mgr)
+        if active_res.get("logged_in") and active_res.get("status") not in ("mismatch", "not_installed", "logged_out"):
+            em = active_res.get("email") or active_email
+            discovered = refresh_builtin_models_from_agy(force=True, timeout=timeout, account_email=em)
+            if em:
+                self.record_account_models(em, discovered)
+                active_res = self.get_account_limits(em) or active_res
+                results[em] = active_res
+
+        agy_bin = shutil.which("agy") or os.path.expanduser("~/.local/bin/agy")
+        if not agy_bin or not os.path.exists(agy_bin):
+            return results
+
+        accounts = account_mgr.get_accounts() if hasattr(account_mgr, "get_accounts") else []
+        standby_accounts = [
+            acc for acc in accounts
+            if acc.get("email") and self._norm_email(acc["email"]) != self._norm_email(active_email) and acc.get("raw_secret")
+        ]
+        if not standby_accounts:
+            return results
+
+        orig_secret_pair = account_mgr.get_keyring_secret()
+        orig_raw = orig_secret_pair[0] if orig_secret_pair else None
+        if not orig_raw and active_email:
+            for acc in accounts:
+                if self._norm_email(acc.get("email", "")) == self._norm_email(active_email):
+                    orig_raw = acc.get("raw_secret")
+                    break
+
+        try:
+            for acc in standby_accounts:
+                em = acc["email"]
+                raw = acc.get("raw_secret")
+                if not raw:
+                    continue
+                if not account_mgr.set_keyring_secret(raw):
+                    continue
+                snap = self._fetch_agy_snapshot_direct(agy_bin, expected_email=em, timeout=timeout)
+                if snap and self._norm_email(snap.get("email", "")) == self._norm_email(em):
+                    with self._lock:
+                        prev = dict(self._agy_by_email.get(self._norm_email(em)) or {})
+                        if not snap.get("models") and prev.get("models"):
+                            snap["models"] = prev["models"]
+                            snap["models_fetched_at"] = prev.get("models_fetched_at", 0.0)
+                        if not snap.get("groups") and prev.get("groups"):
+                            snap["groups"] = prev["groups"]
+                        self._agy_by_email[self._norm_email(em)] = dict(snap)
+                        self._save_cache()
+                    results[em] = snap
+        finally:
+            if orig_raw:
+                account_mgr.set_keyring_secret(orig_raw)
+            if active_email:
+                active_cached = self.get_account_models(active_email, include_group_fallback=False)
+                if active_cached:
+                    set_builtin_models(
+                        [(m["id"], m["name"], m.get("description", "")) for m in active_cached],
+                        account_email=active_email,
+                    )
+
+        return results
+
     def fetch_all_limits(
         self,
         force: bool = False,
@@ -809,6 +1121,22 @@ class ModelLimitFetcher:
     ) -> Dict[str, Any]:
         """Fetches limits for Antigravity CLI AND all configured custom API providers."""
         agy_res = self.fetch_agy_limits(force=force, account_mgr=account_mgr)
+        if agy_res.get("logged_in") and agy_res.get("status") not in ("mismatch", "not_installed", "logged_out"):
+            em = (agy_res.get("email") or "").strip()
+            existing_models = self.get_account_models(em, include_group_fallback=False) if em else []
+            acct_entry = self.get_account_limits(em) if em else {}
+            models_age = time.time() - float(acct_entry.get("models_fetched_at", 0.0) or 0.0)
+            if force or not existing_models or models_age >= 60.0:
+                discovered = refresh_builtin_models_from_agy(force=True, account_email=em)
+                if em and discovered:
+                    self.record_account_models(em, discovered)
+                    agy_res["models"] = self.get_account_models(em, include_group_fallback=False)
+            elif existing_models:
+                set_builtin_models(
+                    [(m["id"], m["name"], m.get("description", "")) for m in existing_models],
+                    account_email=em,
+                )
+                agy_res["models"] = existing_models
 
         providers_out: Dict[str, Any] = {}
         try:
@@ -834,6 +1162,54 @@ class ModelLimitFetcher:
             "agy": agy_res,
             "providers": providers_out,
             "fetched_at": time.time(),
+        }
+
+    def _build_agy_model_limit_info(
+        self, agy: Dict[str, Any], model_id: str, display_name: str = ""
+    ) -> Dict[str, Any]:
+        groups = agy.get("groups") or []
+        grp = self._match_agy_group(model_id, display_name, groups)
+        if grp:
+            buckets = grp.get("buckets") or []
+            min_pct = float(grp.get("min_remaining_pct", 100.0))
+            short_parts: List[str] = []
+            detail_parts: List[str] = []
+            for b in buckets:
+                win = b.get("window") or b.get("name", "")
+                pct = int(round(float(b.get("remaining_pct", 100.0))))
+                short_w = "5h" if "5h" in win.lower() else ("wk" if "week" in win.lower() else win[:6])
+                short_parts.append(f"{short_w} {pct}%")
+                rst = b.get("reset_human") or b.get("reset_time") or ""
+                detail_parts.append(f"{b.get('name', win)}: {pct}% ({rst})" if rst else f"{b.get('name', win)}: {pct}%")
+
+            badge = " · ".join(short_parts) if short_parts else f"{int(round(min_pct))}%"
+            if min_pct <= 0.0:
+                badge = "LIMIT (0%)"
+            return {
+                "badge": badge,
+                "detail": " | ".join(detail_parts),
+                "group_name": grp.get("name", ""),
+                "remaining_pct": min_pct,
+                "is_exhausted": min_pct <= 0.0,
+                "is_low": 0.0 < min_pct <= 15.0,
+                "source": "agy",
+            }
+        return {}
+
+    def get_account_model_limit(self, email: str, model_id: str, display_name: str = "") -> Dict[str, Any]:
+        """Returns normalized limit info for a specific account and model."""
+        agy = self.get_account_limits(email)
+        matched = self._build_agy_model_limit_info(agy, model_id, display_name)
+        if matched:
+            return matched
+        return {
+            "badge": "",
+            "detail": "Quota not fetched yet for this account",
+            "group_name": "",
+            "remaining_pct": None,
+            "is_exhausted": False,
+            "is_low": False,
+            "source": "agy",
         }
 
     def get_model_limit_info(self, model_id: str, display_name: str = "") -> Dict[str, Any]:
@@ -895,32 +1271,9 @@ class ModelLimitFetcher:
         # 2. Built-in Antigravity model
         with self._lock:
             agy = dict(self._agy_cache)
-        groups = agy.get("groups") or []
-        grp = self._match_agy_group(model_id, display_name, groups)
-        if grp:
-            buckets = grp.get("buckets") or []
-            min_pct = float(grp.get("min_remaining_pct", 100.0))
-            short_parts: List[str] = []
-            detail_parts: List[str] = []
-            for b in buckets:
-                win = b.get("window") or b.get("name", "")
-                pct = int(round(float(b.get("remaining_pct", 100.0))))
-                short_w = "5h" if "5h" in win.lower() else ("wk" if "week" in win.lower() else win[:6])
-                short_parts.append(f"{short_w} {pct}%")
-                rst = b.get("reset_human") or b.get("reset_time") or ""
-                detail_parts.append(f"{b.get('name', win)}: {pct}% ({rst})" if rst else f"{b.get('name', win)}: {pct}%")
-
-            badge = " · ".join(short_parts) if short_parts else f"{int(round(min_pct))}%"
-            if min_pct <= 0.0:
-                badge = f"LIMIT (0%)"
-            return {
-                "badge": badge,
-                "detail": " | ".join(detail_parts),
-                "remaining_pct": min_pct,
-                "is_exhausted": min_pct <= 0.0,
-                "is_low": 0.0 < min_pct <= 15.0,
-                "source": "agy",
-            }
+        matched = self._build_agy_model_limit_info(agy, model_id, display_name)
+        if matched:
+            return matched
 
         if agy.get("status") == "pending":
             return {
@@ -968,8 +1321,12 @@ class ModelLimitFetcher:
             "source": "agy",
         }
 
-    def format_limits_report(self, limits_data: Optional[Dict[str, Any]] = None) -> List[Tuple[str, str]]:
-        """Formats live fetched limits into [(label, value), ...] rows for terminal/Telegram."""
+    def format_limits_report(
+        self,
+        limits_data: Optional[Dict[str, Any]] = None,
+        account_mgr: Any = None,
+    ) -> List[Tuple[str, str]]:
+        """Formats live fetched limits & per-account available models into [(label, value), ...] rows."""
         data = limits_data or {
             "agy": self._agy_cache,
             "providers": self._provider_limits,
@@ -994,8 +1351,49 @@ class ModelLimitFetcher:
                         rows.append((win_lbl, val))
             else:
                 rows.append(("Antigravity Quota", agy.get("message", "Unavailable")))
+
+            if email and email != "not signed in":
+                active_models = self.get_account_models(email)
+                if active_models:
+                    m_names = ", ".join(m["name"] for m in active_models)
+                    rows.append((f"Models ({len(active_models)})", m_names))
         else:
             rows.append(("Antigravity CLI", "Not installed (API providers active)"))
+
+        # Show every connected account's available models & quota summary
+        seen_emails = set()
+        account_emails: List[Tuple[str, bool]] = []
+        active_email = (agy.get("email") or "").strip()
+        if account_mgr and hasattr(account_mgr, "get_accounts"):
+            try:
+                for acc in account_mgr.get_accounts():
+                    em = (acc.get("email") or "").strip()
+                    if em and self._norm_email(em) not in seen_emails:
+                        seen_emails.add(self._norm_email(em))
+                        account_emails.append((em, bool(acc.get("is_active"))))
+            except Exception:
+                pass
+        with self._lock:
+            for k, v in self._agy_by_email.items():
+                em = (v.get("email") or k).strip()
+                if em and self._norm_email(em) not in seen_emails:
+                    seen_emails.add(self._norm_email(em))
+                    account_emails.append((em, self._norm_email(em) == self._norm_email(active_email)))
+
+        if len(account_emails) > 1 or (account_emails and not agy.get("groups")):
+            for em, is_act in account_emails:
+                acc_data = self.get_account_limits(em)
+                acc_models = self.get_account_models(em)
+                q_sum = self.summarize_agy_data(acc_data)
+                tag = "Active" if is_act else "Standby"
+                if acc_models:
+                    m_str = ", ".join(m["name"] for m in acc_models)
+                    val = f"[{tag}] {len(acc_models)} models: {m_str}"
+                else:
+                    val = f"[{tag}] Models not fetched yet"
+                if q_sum:
+                    val += f" · {q_sum}"
+                rows.append((f"Account · {em}", val))
 
         if providers:
             for prov, info in providers.items():

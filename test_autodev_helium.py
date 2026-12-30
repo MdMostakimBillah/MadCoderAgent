@@ -48,11 +48,22 @@ class TestLatestAgyModels(unittest.TestCase):
             "gemini-5-nova-ultra       Gemini 5 Nova (Ultra)\n"
             "gemini-4-hydrogen-xhigh   Gemini 4 Hydrogen (XHigh)\n"
             "gemini-4-hydrogen-high    Gemini 4 Hydrogen (High)\n"
+            "claude-opus-4-6-thinking-max Claude Opus 4.6 (Thinking Max)\n"
+            "Error: temporary warning\n"
         )
         parsed = cfg.parse_agy_models_output(sample)
         ids = [m[0] for m in parsed]
-        self.assertEqual(ids, ["gemini-5-nova-ultra", "gemini-4-hydrogen-xhigh", "gemini-4-hydrogen-high"])
+        self.assertEqual(
+            ids,
+            [
+                "gemini-5-nova-ultra",
+                "gemini-4-hydrogen-xhigh",
+                "gemini-4-hydrogen-high",
+                "claude-opus-4-6-thinking-max",
+            ],
+        )
         self.assertEqual(parsed[0][1], "Gemini 5 Nova (Ultra)")
+        self.assertEqual(parsed[3][1], "Claude Opus 4.6 (Thinking Max)")
 
     def test_refresh_builtin_models_from_agy_replaces_with_live(self):
         orig_builtin = list(cfg.BUILTIN_MODELS)
