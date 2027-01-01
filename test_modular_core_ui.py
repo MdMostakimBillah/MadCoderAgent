@@ -1914,6 +1914,11 @@ class TestWorkspaceLayout(unittest.TestCase):
         adj.set_value(800)
         self.assertTrue(getattr(view, "_autoscroll", False))
 
+        # Buffer growing at bottom (upper 1000 -> 1300) must keep autoscroll ON and scroll to 1100
+        adj.set_upper(1300)
+        self.assertTrue(getattr(view, "_autoscroll", False))
+        self.assertEqual(adj.get_value(), 1100.0)
+
         # Forced scroll_to_bottom (e.g. on new prompt) resumes autoscroll
         adj.set_value(200)
         self.assertFalse(getattr(view, "_autoscroll", True))
@@ -2881,14 +2886,17 @@ class TestWorkspaceLayout(unittest.TestCase):
             self.assertFalse(row_a_before.has_css_class("vscode-row-active-agent"))
             self.assertTrue(exp._row_widgets[os.path.abspath(f2)].has_css_class("vscode-row-active-agent"))
 
-            # Lightweight non-animated CodeViewer renders immediately with zero background timers
+            exp.mark_edited_file("a.py", "editing")
+            self.assertIn(os.path.abspath(f1), exp.agent_edited_files)
+
+            # Lightweight non-animated CodeViewer resolves relative paths via engine.cwd
             tab = SessionTab(tab_id=9, label="Live")
-            cv = AgentCodeViewer(tab=tab)
-            cv.show_agent_writing(f1, "x = 42\ny = 99\n", animate=False)
+            cv = AgentCodeViewer(tab=tab, engine=SimpleNamespace(cwd=tmpdir))
+            cv.show_agent_writing("a.py", "x = 42\ny = 99\n", animate=False)
             self.assertIsNone(cv._anim_timer_id)
             cv_txt = cv.text_buffer.get_text(cv.text_buffer.get_start_iter(), cv.text_buffer.get_end_iter(), True)
             self.assertIn("x = 42", cv_txt)
-            cv.show_agent_checking(f2, focus_line=1, enable_pulse=False)
+            cv.show_agent_checking("b.py", focus_line=1, enable_pulse=False)
             self.assertIsNone(cv._pulse_timer_id)
             self.assertIn("b = 2", cv.text_buffer.get_text(cv.text_buffer.get_start_iter(), cv.text_buffer.get_end_iter(), True))
 

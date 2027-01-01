@@ -866,6 +866,24 @@ class VSCodeExplorerView(Gtk.Box):
 
         self._debounced_scan_id = GLib.timeout_add(320, _run)
 
+    def _normalize_agent_path(self, path: str) -> str:
+        cwd = getattr(self.engine, "cwd", None) or os.getcwd()
+        p = os.path.expanduser((path or "").strip())
+        if not os.path.isabs(p):
+            return os.path.abspath(os.path.join(cwd, p))
+        return os.path.abspath(p)
+
+    def mark_edited_file(self, path: str, action: str) -> None:
+        """Records an edited/written file path without triggering a rescan."""
+        if not path:
+            return
+        abs_p = self._normalize_agent_path(path)
+        act_lower = (action or "").lower()
+        if "edit" in act_lower or "updat" in act_lower:
+            self.agent_edited_files[abs_p] = "edit"
+        elif "writ" in act_lower or "creat" in act_lower:
+            self.agent_edited_files[abs_p] = "write"
+
     def set_agent_activity(self, path: str, action: str):
         """
         Highlights the file the agent is currently working on cleanly and cheaply:
@@ -873,20 +891,13 @@ class VSCodeExplorerView(Gtk.Box):
         avoiding full directory tree rebuilds.
         """
         cwd = getattr(self.engine, "cwd", os.getcwd())
-        if not os.path.isabs(path):
-            abs_p = os.path.abspath(os.path.join(cwd, path))
-        else:
-            abs_p = os.path.abspath(path)
+        abs_p = self._normalize_agent_path(path)
 
         prev_row = self.active_row_widget
         self.agent_active_file = abs_p
         self.agent_action = action
 
-        act_lower = action.lower()
-        if "edit" in act_lower or "updat" in act_lower:
-            self.agent_edited_files[abs_p] = "edit"
-        elif "writ" in act_lower or "creat" in act_lower:
-            self.agent_edited_files[abs_p] = "write"
+        self.mark_edited_file(abs_p, action)
 
         parent = os.path.dirname(abs_p)
         while parent and parent.startswith(cwd) and parent != cwd:

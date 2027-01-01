@@ -968,7 +968,7 @@ class TerminalRenderer:
         cls._render_activity_header(section)
         cls._render_activity_footer(section)
 
-        if view and not section.collapsed and not skip_render:
+        if view:
             cls.scroll_to_bottom(view, buffer)
 
     @classmethod
@@ -1336,26 +1336,40 @@ class TerminalRenderer:
             return
         adj._autoscroll_bound_view = view
 
+        adj._last_scroll_val = float(adj.get_value())
+        adj._last_upper = float(adj.get_upper())
+
         def _on_value_changed(a):
+            cur_val = float(a.get_value())
+            cur_upper = float(a.get_upper())
             if getattr(view, "_programmatic_scroll", False):
+                a._last_scroll_val = cur_val
+                a._last_upper = cur_upper
                 return
-            dist = a.get_upper() - a.get_page_size() - a.get_value()
-            # If user scrolled up more than 35px from bottom, pause autoscroll
-            if dist > 35.0:
-                view._autoscroll = False
-            else:
+            dist = cur_upper - float(a.get_page_size()) - cur_val
+            prev_val = float(getattr(a, "_last_scroll_val", cur_val))
+            prev_upper = float(getattr(a, "_last_upper", cur_upper))
+            # Resume autoscroll as soon as user returns near the bottom
+            if dist <= 35.0:
                 view._autoscroll = True
+            # Pause only when user actually scrolled up or dragged away (NOT when upper grew!)
+            elif cur_val < prev_val - 1.5 or (abs(cur_upper - prev_upper) < 1.0 and dist > 35.0):
+                view._autoscroll = False
+            a._last_scroll_val = cur_val
+            a._last_upper = cur_upper
 
         def _on_changed(a):
+            a._last_upper = float(a.get_upper())
             buf = view.get_buffer() if hasattr(view, "get_buffer") else None
             if buf and (getattr(buf, "_welcome_centering", False) or getattr(buf, "_suppress_autoscroll", False)):
                 return
             if getattr(view, "_autoscroll", True):
                 view._programmatic_scroll = True
                 try:
-                    target = max(0.0, a.get_upper() - a.get_page_size())
-                    if abs(a.get_value() - target) > 0.5:
+                    target = max(0.0, float(a.get_upper()) - float(a.get_page_size()))
+                    if abs(float(a.get_value()) - target) > 0.5:
                         a.set_value(target)
+                    a._last_scroll_val = float(a.get_value())
                 finally:
                     view._programmatic_scroll = False
 
@@ -1401,10 +1415,26 @@ class TerminalRenderer:
                 adj = view.get_vadjustment()
                 if adj:
                     view._programmatic_scroll = True
-                    target = max(0.0, adj.get_upper() - adj.get_page_size())
-                    if abs(adj.get_value() - target) > 0.5:
-                        adj.set_value(target)
-                    view._programmatic_scroll = False
+                    try:
+                        target = max(0.0, float(adj.get_upper()) - float(adj.get_page_size()))
+                        if abs(float(adj.get_value()) - target) > 0.5:
+                            adj.set_value(target)
+                        adj._last_scroll_val = float(adj.get_value())
+                        adj._last_upper = float(adj.get_upper())
+                    finally:
+                        view._programmatic_scroll = False
+                if hasattr(view, "scroll_to_mark") and cur_buf is not None:
+                    end_m = getattr(cur_buf, "_end_scroll_mark", None)
+                    if end_m is None or end_m.get_deleted():
+                        end_m = cur_buf.create_mark(None, cur_buf.get_end_iter(), False)
+                        cur_buf._end_scroll_mark = end_m
+                    else:
+                        cur_buf.move_mark(end_m, cur_buf.get_end_iter())
+                    view._programmatic_scroll = True
+                    try:
+                        view.scroll_to_mark(end_m, 0.0, False, 0.0, 1.0)
+                    finally:
+                        view._programmatic_scroll = False
             except Exception:
                 pass
             return False

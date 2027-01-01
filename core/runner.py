@@ -255,7 +255,7 @@ def parse_step(step_dict: Dict[str, Any], processed_steps: Optional[Set[str]] = 
         action = ToolAction(name=t_name, args=t_args)
 
         if t_name == "write_file":
-            action.file_path = clean_val(t_args.get("Path", "file"))
+            action.file_path = clean_val(t_args.get("Path", t_args.get("path", t_args.get("file_path", t_args.get("TargetFile", "file")))))
             c = clean_val(t_args.get("Content", ""))
             action.is_file_op = True
             action.op_type = "writing"
@@ -266,7 +266,7 @@ def parse_step(step_dict: Dict[str, Any], processed_steps: Optional[Set[str]] = 
             action.summary_text = f"<b>{op_label}:</b> <code>{html.escape(action.file_path)}</code>\n<pre><code>{html.escape(code_preview)}</code></pre>"
 
         elif t_name == "edit_file":
-            action.file_path = clean_val(t_args.get("Path", t_args.get("path", t_args.get("file_path", "file"))))
+            action.file_path = clean_val(t_args.get("Path", t_args.get("path", t_args.get("file_path", t_args.get("TargetFile", "file")))))
             action.is_file_op = True
             action.op_type = "editing"
             edit_pairs = extract_edit_pairs(t_args)
@@ -281,7 +281,7 @@ def parse_step(step_dict: Dict[str, Any], processed_steps: Optional[Set[str]] = 
             action.summary_text = f"<b>Edited File:</b> <code>{html.escape(action.file_path)}</code> (Ln {start_ln})"
 
         elif t_name == "read_file":
-            action.file_path = clean_val(t_args.get("Path", "file"))
+            action.file_path = clean_val(t_args.get("Path", t_args.get("path", t_args.get("file_path", t_args.get("AbsolutePath", "file")))))
             action.is_file_op = True
             action.op_type = "checking"
             start_ln = clean_val(t_args.get("StartLine", 1))

@@ -2074,7 +2074,7 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
                         transcript_path = cand_full
                     elif os.path.exists(cand):
                         transcript_path = cand
-                    if transcript_path and last_file_pos == 0 and not processed_steps:
+                    if bool(conv_id) and transcript_path and last_file_pos == 0 and not processed_steps:
                         try:
                             with open(transcript_path, "r", encoding="utf-8") as tf:
                                 for line in tf:
@@ -2103,6 +2103,7 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
                     pass
 
                 batch_steps = []
+                batch_edited_files = []
                 latest_file_op = None
                 latest_status = ""
                 try:
@@ -2136,6 +2137,8 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
                                 c = clean_val(action.args.get("Content", ""))
                                 is_append = bool(action.args.get("Append", action.args.get("_is_append", False)))
                                 batch_steps.append(("wrote", fn, "Wrote", None, True))
+                                if fp:
+                                    batch_edited_files.append((fp, op))
                                 latest_file_op = ("writing", fp, op, (c, is_append))
                                 latest_status = f"Adding Lines to {fn}" if is_append else f"Writing {fn}"
                             elif op == "editing":
@@ -2147,6 +2150,8 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
                                 )
                                 start_ln = action.args.get("_start_line")
                                 batch_steps.append(("edited", fn, "Edited", None, True))
+                                if fp:
+                                    batch_edited_files.append((fp, op))
                                 latest_file_op = ("editing", fp, op, (tgt, rpl, start_ln))
                                 ln_info = f" (Ln {start_ln})" if start_ln else ""
                                 latest_status = f"Updating {fn}{ln_info}"
@@ -2194,6 +2199,9 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
                         TerminalRenderer.add_activity_item_step(
                             tracker, cat, lbl, _noop, title, el_s, merge
                         )
+                    if hasattr(self, "explorer") and self.explorer:
+                        for efp, eop in batch_edited_files:
+                            self.explorer.mark_edited_file(efp, eop)
                     if latest_file_op:
                         op_kind, fp, exp_op, payload = latest_file_op
                         if fp:
@@ -2204,12 +2212,15 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
                                 body, is_append = payload
                                 self._reveal_code_area(tab)
                                 tab.code_viewer.show_agent_writing(fp, body, is_append, animate=False)
+                                self._sync_code_viewer_header()
                             elif op_kind == "editing":
                                 tgt, rpl, start_ln = payload
                                 self._reveal_code_area(tab)
                                 tab.code_viewer.show_agent_editing(fp, tgt, rpl, start_ln, animate=False)
+                                self._sync_code_viewer_header()
                             elif op_kind == "checking":
                                 tab.code_viewer.show_agent_checking(fp, "", payload, enable_pulse=False)
+                                self._sync_code_viewer_header()
                     if latest_status and hasattr(tab, "pip_card") and tab.pip_card:
                         tab.pip_card.set_status(latest_status)
                     return False

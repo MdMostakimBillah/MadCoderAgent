@@ -86,15 +86,31 @@ class AgentCodeViewer(Gtk.Box):
                 is_writing=self.is_writing,
             )
 
+    def _resolve_path(self, file_path: str) -> str:
+        """Resolves relative and ~ paths against the active engine workspace directory."""
+        if not file_path:
+            return ""
+        p = os.path.expanduser(file_path.strip())
+        if not os.path.isabs(p):
+            cwd = getattr(self.engine, "cwd", None) or os.getcwd()
+            p = os.path.abspath(os.path.join(cwd, p))
+        else:
+            p = os.path.abspath(p)
+        return p
+
     def _update_file_metadata(self, file_path: str) -> str:
         """Updates tracked file title, relative subpath, and symbolic theme icon."""
-        fn = os.path.basename(file_path)
+        resolved = self._resolve_path(file_path) or file_path
+        fn = os.path.basename(resolved)
         cwd = getattr(self.engine, "cwd", os.getcwd())
-        rel = os.path.relpath(file_path, cwd)
+        try:
+            rel = os.path.relpath(resolved, cwd)
+        except Exception:
+            rel = fn
         self.current_filename = fn
         self.current_subpath = rel
         self.current_icon_path = None
-        self.current_icon_name = SystemIconManager.get_file_icon_name(file_path)
+        self.current_icon_name = SystemIconManager.get_file_icon_name(resolved)
         self.filename_lbl.set_text(fn)
         self.path_lbl.set_text(rel)
         return fn
@@ -210,6 +226,7 @@ class AgentCodeViewer(Gtk.Box):
             self.set_visible(False)
 
     def open_file(self, file_path: str, focus_line: int = 1, status_text: str = "Viewing", user_initiated: bool = True):
+        file_path = self._resolve_path(file_path)
         if not file_path or not os.path.exists(file_path) or os.path.isdir(file_path):
             return
 
@@ -326,6 +343,7 @@ class AgentCodeViewer(Gtk.Box):
         enable_pulse: bool = True,
     ):
         """Shows the file with syntax highlighting, centering the line the agent is checking."""
+        file_path = self._resolve_path(file_path)
         if not file_path or not os.path.exists(file_path):
             return
 
@@ -394,6 +412,7 @@ class AgentCodeViewer(Gtk.Box):
     ):
         """Shows the agent writing code with syntax colorization (single-pass when animate=False)."""
         self._cancel_animation()
+        file_path = self._resolve_path(file_path) or file_path
         self.current_file_path = os.path.abspath(file_path)
 
         # When data is added inside the file, reveal the coding view in split mode
@@ -522,6 +541,7 @@ class AgentCodeViewer(Gtk.Box):
     ):
         """Shows diff highlighting where target is replaced at the exact line position."""
         self._cancel_animation()
+        file_path = self._resolve_path(file_path) or file_path
         self.current_file_path = os.path.abspath(file_path)
 
         # When data is added or updated inside the file, reveal the coding view in split mode
