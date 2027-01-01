@@ -2810,6 +2810,60 @@ class TestWorkspaceLayout(unittest.TestCase):
         self.assertIn("• Clean item", full_vis)
         self.assertIn("┃ Helpful quote", full_vis)
 
+    def test_non_scrolling_lightweight_agent_execution(self):
+        """Tests in-place placeholder updates, zero hidden detail bloat, and non-streaming agy runner."""
+        try:
+            import gi
+            gi.require_version("Gtk", "4.0")
+            from gi.repository import Gtk
+        except (ImportError, ModuleNotFoundError):
+            self.skipTest("PyGObject (gi) not installed")
+        import inspect
+        import gnome_assistant
+        from ui.terminal_renderer import TerminalRenderer
+
+        tb = Gtk.TextBuffer()
+        tv = Gtk.TextView.new_with_buffer(tb)
+        TerminalRenderer.setup_tags(tb)
+
+        tr = TerminalRenderer.begin_activity_tracker(
+            tb, tv, model_name="Gemini", collapsed_default=True, store_details=False
+        )
+        initial_lines = tb.get_line_count()
+
+        # In-place updates must replace the same single line without growing buffer lines
+        TerminalRenderer.update_activity_placeholder(tr, "Working (Gemini)… 2s")
+        TerminalRenderer.update_activity_placeholder(tr, "Working (Gemini)… 5s")
+        self.assertEqual(tb.get_line_count(), initial_lines)
+        txt = tb.get_text(tb.get_start_iter(), tb.get_end_iter(), True)
+        self.assertIn("Working (Gemini)… 5s", txt)
+        self.assertNotIn("Working (Gemini)… 2s", txt)
+
+        # store_details=False skips inserting hidden payload or narration/output lines
+        TerminalRenderer.add_activity_narration(tr, "Intermediate noisy prose")
+        TerminalRenderer.add_activity_output(
+            tr, lambda: TerminalRenderer.insert_text(tb, tv, "huge noisy stdout\n", "tool_out")
+        )
+        hidden_check = tb.get_text(tb.get_start_iter(), tb.get_end_iter(), True)
+        self.assertNotIn("Intermediate noisy prose", hidden_check)
+        self.assertNotIn("huge noisy stdout", hidden_check)
+
+        TerminalRenderer.finish_activity_tracker(tr, elapsed=5.0)
+        TerminalRenderer.insert_response_block(tb, tv, "## Final Answer\n\n- Ready\n", elapsed=5.0)
+        self.assertFalse(getattr(tb, "_suppress_autoscroll", False))
+        final_txt = tb.get_text(tb.get_start_iter(), tb.get_end_iter(), True)
+        self.assertNotIn("Working (Gemini)", final_txt)
+        self.assertIn("✦ Agent Response · 5.0s", final_txt)
+        self.assertIn("Final Answer", final_txt)
+        self.assertIn("• Ready", final_txt)
+
+        # Runner source should not flood term_buffer with live step_update deltas or per-step rescans
+        src = inspect.getsource(gnome_assistant.SystemAssistantWindow._run_agy_in_terminal)
+        self.assertNotIn("step_update", src)
+        self.assertNotIn("add_activity_narration", src)
+        self.assertNotIn("set_agent_activity", src)
+        self.assertNotIn("show_agent_writing", src)
+
 
 if __name__ == "__main__":
     unittest.main()

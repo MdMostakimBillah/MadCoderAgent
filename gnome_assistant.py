@@ -1929,6 +1929,7 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
             tab.term_view,
             model_name=self.engine.model_name,
             collapsed_default=True,
+            store_details=False,
         )
 
         start_time = time.time()
@@ -1948,6 +1949,7 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
             )
             tab.active_process = proc
         except Exception as exc:
+            TerminalRenderer.finish_activity_tracker(tracker)
             tab.is_busy = False
             self.input_dock.set_busy(False)
             TerminalRenderer.insert_text(tab.term_buffer, tab.term_view, f"\n✗ Failed to launch agent: {exc}\n\n", "stderr")
@@ -1962,10 +1964,10 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
             active_conv_id: Optional[str] = conv_id
             transcript_path: Optional[str] = None
             last_file_pos = 0
-            stream_state = {"hdr": False, "full": False, "footer": False, "mark": None}
+            stream_state = {"full": False}
 
-            # Pre-scan existing transcript if continuing an existing conversation
-            # so we NEVER re-process previous turns' steps or previous final responses!
+            # Record existing transcript offset if continuing an existing conversation
+            # so any fallback scan on completion only inspects the new turn.
             if active_conv_id:
                 cand_full = os.path.expanduser(
                     f"~/.gemini/antigravity-cli/brain/{active_conv_id}/.system_generated/logs/transcript_full.jsonl"
@@ -2002,29 +2004,11 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
                 stream_state["full"] = True
                 final_resp = resp_text
 
-                # If streamed tokens were inserted, remove the temporary unformatted stream
-                if stream_state.get("mark") and hasattr(stream_state["mark"], "get_deleted") and not stream_state["mark"].get_deleted():
-                    try:
-                        m = stream_state["mark"]
-                        s_iter = tab.term_buffer.get_iter_at_mark(m)
-                        e_iter = tab.term_buffer.get_end_iter()
-                        tab.term_buffer.delete(s_iter, e_iter)
-                        tab.term_buffer.delete_mark(m)
-                    except Exception:
-                        pass
-                    stream_state["mark"] = None
-                elif stream_state.get("hdr") and not stream_state.get("footer"):
-                    TerminalRenderer.insert_response_footer(tab.term_buffer, tab.term_view)
-                    stream_state["footer"] = True
-                    return
-
                 TerminalRenderer.finish_activity_tracker(tracker, elapsed)
                 TerminalRenderer.insert_response_block(
                     tab.term_buffer, tab.term_view, resp_text, elapsed
                 )
                 tab.response_hdr_printed = False
-                if hasattr(tab, "scroll_to_bottom"):
-                    tab.scroll_to_bottom()
 
             def stdout_reader():
                 nonlocal active_conv_id, final_resp, result_error
@@ -2036,7 +2020,8 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
                         ev = json.loads(s_line)
                     except Exception:
                         continue
-                    if ev.get("event") == "init":
+                    ev_type = ev.get("event")
+                    if ev_type == "init":
                         active_conv_id = ev.get("conversation_id")
                         if active_conv_id:
                             tab.conversation_id = active_conv_id
@@ -2048,21 +2033,7 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
                                     self.sidebar.refresh_sessions()
                                 return False
                             GLib.idle_add(_record_init_conv)
-                    elif ev.get("event") == "step_update":
-                        delta = ev.get("step_update", {}).get("text_delta")
-                        if delta:
-                            if stream_state["full"]:
-                                continue
-                            if not stream_state["hdr"]:
-                                stream_state["hdr"] = True
-                                tab.response_hdr_printed = True
-                                def _start_streaming():
-                                    end_iter = tab.term_buffer.get_end_iter()
-                                    stream_state["mark"] = tab.term_buffer.create_mark(None, end_iter, True)
-                                    TerminalRenderer.insert_response_header(tab.term_buffer, tab.term_view)
-                                GLib.idle_add(_start_streaming)
-                            GLib.idle_add(TerminalRenderer.insert_text, tab.term_buffer, tab.term_view, delta, "reply_text")
-                    elif ev.get("event") == "result":
+                    elif ev_type == "result":
                         res_obj = ev.get("result", {}) or {}
                         res_resp = res_obj.get("response", "")
                         res_err = res_obj.get("error", "")
@@ -2086,262 +2057,66 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
             out_t.start()
             err_t.start()
 
-            def process_transcript_slice():
-                nonlocal last_file_pos, final_resp
+            def collect_post_run_summary():
+                nonlocal last_file_pos, final_resp, transcript_path
+                if not transcript_path and active_conv_id:
+                    cand_full = os.path.expanduser(
+                        f"~/.gemini/antigravity-cli/brain/{active_conv_id}/.system_generated/logs/transcript_full.jsonl"
+                    )
+                    cand = os.path.expanduser(
+                        f"~/.gemini/antigravity-cli/brain/{active_conv_id}/.system_generated/logs/transcript.jsonl"
+                    )
+                    if os.path.exists(cand_full):
+                        transcript_path = cand_full
+                    elif os.path.exists(cand):
+                        transcript_path = cand
                 if not transcript_path or not os.path.exists(transcript_path):
                     return
                 try:
                     with open(transcript_path, "r", encoding="utf-8") as tf:
                         tf.seek(last_file_pos)
-                        lines = tf.readlines()
+                        for nl in tf:
+                            if not nl.strip():
+                                continue
+                            try:
+                                step_dict = json.loads(nl.strip())
+                            except Exception:
+                                continue
+                            parsed = parse_step(step_dict, processed_steps)
+                            if not parsed:
+                                continue
+                            for action in parsed.tool_actions:
+                                summary_pieces.append(action.summary_text)
+                            if parsed.final_response:
+                                final_resp = parsed.final_response
                         last_file_pos = tf.tell()
-
-                    for nl in lines:
-                        if not nl.strip():
-                            continue
-                        try:
-                            step_dict = json.loads(nl.strip())
-                        except Exception:
-                            continue
-                        parsed = parse_step(step_dict, processed_steps)
-                        if not parsed:
-                            continue
-
-                        if parsed.thinking:
-                            elapsed = time.time() - start_time
-                            th_preview = " ".join(parsed.thinking.splitlines()[0].split())[:64]
-                            GLib.idle_add(
-                                TerminalRenderer.add_activity_item_step,
-                                tracker,
-                                "thought",
-                                th_preview,
-                                lambda th=parsed.thinking, el=elapsed: TerminalRenderer.insert_thinking_block(
-                                    tab.term_buffer, tab.term_view, th, el
-                                ),
-                                "Thought",
-                                elapsed,
-                                False,
-                            )
-                            if hasattr(tab, "pip_card") and tab.pip_card:
-                                GLib.idle_add(tab.pip_card.set_status, "Agent Thinking...")
-                            if hasattr(self, "explorer") and self.explorer:
-                                def _set_thinking():
-                                    if hasattr(self.explorer, "robot_lbl"):
-                                        self.explorer.robot_lbl.set_text("Agent Thinking...")
-                                    if hasattr(self.explorer, "robot_banner"):
-                                        self.explorer.robot_banner.add_css_class("vscode-robot-banner-active")
-                                GLib.idle_add(_set_thinking)
-
-                        for action in parsed.tool_actions:
-                            if action.file_path:
-                                tab.last_agent_file = action.file_path
-                                if hasattr(self, "explorer") and self.explorer:
-                                    GLib.idle_add(self.explorer.set_agent_activity, action.file_path, action.op_type)
-
-                            if action.op_type == "writing":
-                                c = clean_val(action.args.get("Content", ""))
-                                is_append = bool(action.args.get("Append", action.args.get("_is_append", False)))
-                                fp = action.file_path
-                                fn = os.path.basename(fp) or fp
-                                GLib.idle_add(self._reveal_code_area, tab)
-                                GLib.idle_add(
-                                    TerminalRenderer.add_activity_item_step,
-                                    tracker,
-                                    "wrote",
-                                    fn,
-                                    lambda p=fp, body=c: TerminalRenderer.insert_code_write(
-                                        tab.term_buffer, tab.term_view, p, body
-                                    ),
-                                    "Wrote",
-                                )
-                                GLib.idle_add(tab.code_viewer.show_agent_writing, fp, c, is_append)
-                                if hasattr(tab, "pip_card") and tab.pip_card:
-                                    status_msg = f"Adding Lines to {fn}" if is_append else f"Writing {fn}"
-                                    GLib.idle_add(tab.pip_card.set_status, status_msg)
-                            elif action.op_type == "editing":
-                                from core.runner import extract_edit_pairs
-                                edit_pairs = action.args.get("_edit_pairs") or extract_edit_pairs(action.args)
-                                tgt, rpl = edit_pairs[0] if edit_pairs else (
-                                    clean_val(action.args.get("Target", "")),
-                                    clean_val(action.args.get("Replacement", "")),
-                                )
-                                start_ln = action.args.get("_start_line")
-                                fp = action.file_path
-                                fn = os.path.basename(fp) or fp
-                                GLib.idle_add(self._reveal_code_area, tab)
-                                GLib.idle_add(
-                                    TerminalRenderer.add_activity_item_step,
-                                    tracker,
-                                    "edited",
-                                    fn,
-                                    lambda p=fp, t=tgt, r=rpl, sl=start_ln, ep=edit_pairs: TerminalRenderer.insert_code_diff(
-                                        tab.term_buffer,
-                                        tab.term_view,
-                                        p,
-                                        t,
-                                        r,
-                                        sl,
-                                        ep or None,
-                                    ),
-                                    "Edited",
-                                )
-                                GLib.idle_add(tab.code_viewer.show_agent_editing, fp, tgt, rpl, start_ln)
-                                if hasattr(tab, "pip_card") and tab.pip_card:
-                                    ln_info = f" (Ln {start_ln})" if start_ln else ""
-                                    GLib.idle_add(tab.pip_card.set_status, f"Updating {fn}{ln_info}")
-                            elif action.op_type == "checking":
-                                start_ln = action.args.get("StartLine", 1)
-                                try:
-                                    start_ln = int(start_ln)
-                                except Exception:
-                                    start_ln = 1
-                                fp = action.file_path
-                                fn = os.path.basename(fp) or fp
-                                GLib.idle_add(
-                                    TerminalRenderer.add_activity_item_step,
-                                    tracker,
-                                    "explored",
-                                    fn,
-                                    lambda p=fp, sl=start_ln: TerminalRenderer.insert_tool_line(
-                                        tab.term_buffer, tab.term_view, f"Check File: {p} (Ln {sl})"
-                                    ),
-                                    "Explored",
-                                )
-                                GLib.idle_add(tab.code_viewer.show_agent_checking, fp, "", start_ln)
-                                if hasattr(tab, "pip_card") and tab.pip_card:
-                                    GLib.idle_add(tab.pip_card.set_status, f"Checking {fn} (Ln {start_ln})")
-                            elif action.op_type == "updating":
-                                fp = action.file_path
-                                fn = os.path.basename(fp) or fp
-                                GLib.idle_add(
-                                    TerminalRenderer.add_activity_item_step,
-                                    tracker,
-                                    "edited",
-                                    fn,
-                                    lambda p=fp: TerminalRenderer.insert_tool_line(
-                                        tab.term_buffer, tab.term_view, f"Patch File: {p}"
-                                    ),
-                                    "Edited",
-                                )
-                            elif action.op_type == "command":
-                                cmd_line = clean_val(action.args.get("CommandLine", ""))
-                                cmd_short = " ".join(cmd_line.split())[:48]
-                                GLib.idle_add(
-                                    TerminalRenderer.add_activity_item_step,
-                                    tracker,
-                                    "ran",
-                                    cmd_short or "command",
-                                    lambda c_str=cmd_line: TerminalRenderer.insert_tool_line(
-                                        tab.term_buffer, tab.term_view, f"Run: $ {c_str}"
-                                    ),
-                                    "Ran",
-                                )
-                                if hasattr(tab, "pip_card") and tab.pip_card:
-                                    GLib.idle_add(tab.pip_card.set_status, f"Run: {cmd_line[:24]}")
-                            elif action.op_type == "subagent":
-                                sub_role = clean_val(action.args.get("Role", "Subagent"))
-                                sub_prompt = clean_val(action.args.get("Prompt", "")).splitlines()[0][:80] if action.args.get("Prompt") else ""
-                                msg_txt = f"Subagent ({sub_role}): {sub_prompt}" if sub_prompt else f"Subagent: {sub_role}"
-                                GLib.idle_add(
-                                    TerminalRenderer.add_activity_item_step,
-                                    tracker,
-                                    "tool",
-                                    sub_role,
-                                    lambda mt=msg_txt: TerminalRenderer.insert_tool_line(
-                                        tab.term_buffer, tab.term_view, mt
-                                    ),
-                                    f"Subagent ({sub_role})",
-                                    None,
-                                    False,
-                                )
-                            else:
-                                tname = action.name
-                                GLib.idle_add(
-                                    TerminalRenderer.add_activity_item_step,
-                                    tracker,
-                                    "tool",
-                                    tname,
-                                    lambda tn=tname: TerminalRenderer.insert_tool_line(
-                                        tab.term_buffer, tab.term_view, f"Tool: {tn}"
-                                    ),
-                                    f"Tool: {tname}",
-                                    None,
-                                    False,
-                                )
-                            summary_pieces.append(action.summary_text)
-
-                        if parsed.generic_output:
-                            out_lines = parsed.generic_output.splitlines()
-                            if len(out_lines) > 30:
-                                out_preview = "\n".join(out_lines[:30]) + f"\n... ({len(out_lines) - 30} more output lines) ...\n\n"
-                            else:
-                                out_preview = parsed.generic_output + "\n\n"
-                            GLib.idle_add(
-                                TerminalRenderer.add_activity_output,
-                                tracker,
-                                lambda op=out_preview: TerminalRenderer.insert_text(
-                                    tab.term_buffer, tab.term_view, op, "tool_out"
-                                ),
-                            )
-
-                        if parsed.final_response:
-                            final_resp = parsed.final_response
-                            if parsed.tool_actions:
-                                GLib.idle_add(
-                                    TerminalRenderer.add_activity_narration,
-                                    tracker,
-                                    parsed.final_response,
-                                )
-                            elif not stream_state["full"] and proc.poll() is not None:
-                                elapsed = time.time() - start_time
-                                GLib.idle_add(render_final_response, final_resp, elapsed)
-
                 except Exception:
                     pass
 
+            # Lightweight non-scrolling heartbeat: updates the single placeholder line cleanly without
+            # flooding GTK buffers, animations, or explorer rescans while the agent works.
+            last_hb = 0.0
             while proc.poll() is None:
-                if not transcript_path and active_conv_id:
-                    cand_full = os.path.expanduser(f"~/.gemini/antigravity-cli/brain/{active_conv_id}/.system_generated/logs/transcript_full.jsonl")
-                    cand = os.path.expanduser(f"~/.gemini/antigravity-cli/brain/{active_conv_id}/.system_generated/logs/transcript.jsonl")
-                    if os.path.exists(cand_full):
-                        transcript_path = cand_full
-                    elif os.path.exists(cand):
-                        transcript_path = cand
-                    if transcript_path and last_file_pos == 0 and not processed_steps:
-                        try:
-                            with open(transcript_path, "r", encoding="utf-8") as tf:
-                                for line in tf:
-                                    if not line.strip():
-                                        continue
-                                    try:
-                                        sd = json.loads(line.strip())
-                                        s_idx = sd.get("step_index", 0)
-                                        s_type = sd.get("type", "")
-                                        processed_steps.add(f"{s_idx}_{s_type}")
-                                    except Exception:
-                                        pass
-                                last_file_pos = tf.tell()
-                        except Exception:
-                            pass
-
-                process_transcript_slice()
-                time.sleep(0.3)
-
-            # Flush final transcript updates
-            if not transcript_path and active_conv_id:
-                cand_full = os.path.expanduser(f"~/.gemini/antigravity-cli/brain/{active_conv_id}/.system_generated/logs/transcript_full.jsonl")
-                cand = os.path.expanduser(f"~/.gemini/antigravity-cli/brain/{active_conv_id}/.system_generated/logs/transcript.jsonl")
-                if os.path.exists(cand_full):
-                    transcript_path = cand_full
-                elif os.path.exists(cand):
-                    transcript_path = cand
-            process_transcript_slice()
+                now = time.time()
+                if now - last_hb >= 1.0:
+                    last_hb = now
+                    el_s = int(now - start_time)
+                    status_lbl = (
+                        f"Working ({self.engine.model_name})… {el_s}s"
+                        if el_s >= 1
+                        else f"Working ({self.engine.model_name})…"
+                    )
+                    GLib.idle_add(TerminalRenderer.update_activity_placeholder, tracker, status_lbl)
+                time.sleep(0.35)
 
             out_t.join(timeout=1.0)
             err_t.join(timeout=1.0)
             proc.poll()
             elapsed_total = time.time() - start_time
             code = proc.returncode or 0
+
+            if (not final_resp) or synced_tg or self.telegram.auto_sync:
+                collect_post_run_summary()
 
             def on_done():
                 was_active = tab.active_process is proc
@@ -2390,26 +2165,9 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
                 if hasattr(tab, "pip_card") and tab.pip_card:
                     tab.pip_card.set_status("● Idle")
 
-                # Fallback: if final_resp still not retrieved, inspect transcript file on disk
-                nonlocal final_resp
-                if not final_resp and transcript_path and os.path.exists(transcript_path):
-                    try:
-                        with open(transcript_path, "r", encoding="utf-8") as tf:
-                            for line in tf:
-                                if not line.strip():
-                                    continue
-                                sd = json.loads(line.strip())
-                                if sd.get("type") == "PLANNER_RESPONSE" and sd.get("content"):
-                                    final_resp = sd["content"].strip()
-                    except Exception:
-                        pass
-
                 # Guarantee the final response is rendered into the terminal playground
                 if final_resp and not stream_state["full"]:
                     render_final_response(final_resp, elapsed_total)
-                elif stream_state.get("hdr") and not stream_state.get("footer"):
-                    TerminalRenderer.insert_response_footer(tab.term_buffer, tab.term_view)
-                    stream_state["footer"] = True
 
                 active_email = self.account_manager.get_active_email() if self.account_manager else ""
                 if code == 0 and self.account_manager and active_email:
@@ -2465,7 +2223,7 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
 
                 if hasattr(self, "explorer") and self.explorer:
                     self.explorer.clear_agent_active()
-                    self.explorer.rescan(force=True)
+                    self.explorer.rescan()
 
                 # Sync back to Telegram if task originated from bot
                 if synced_tg or self.telegram.auto_sync:
@@ -2509,11 +2267,12 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
         if tab == self._active_tab:
             self.input_dock.set_busy(True, hint=f"{self.engine.model_name} thinking... Type input or stop")
 
-        TerminalRenderer.insert_text(
+        tracker = TerminalRenderer.begin_activity_tracker(
             tab.term_buffer,
             tab.term_view,
-            "\n" + TerminalRenderer._box_header(f"Custom Model · {self.engine.model_name}") + "\n",
-            "system",
+            model_name=self.engine.model_name,
+            collapsed_default=True,
+            store_details=False,
         )
 
         start_time = time.time()
@@ -2521,6 +2280,7 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
             GLib.idle_add(tab.pip_card.set_status, f"Querying {self.engine.model_name}...")
 
         def _finish_ui():
+            TerminalRenderer.finish_activity_tracker(tracker)
             tab.is_busy = False
             tab.custom_cancel_event = None
             if hasattr(tab, "tab_lbl") and tab.tab_lbl:
@@ -2545,6 +2305,11 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
             max_agent_turns = 5
 
             for turn_idx in range(max_agent_turns):
+                GLib.idle_add(
+                    TerminalRenderer.update_activity_placeholder,
+                    tracker,
+                    f"Working ({self.engine.model_name})…",
+                )
                 ok, reply = custom_models_manager.chat_completion(
                     model_id=self.engine.model_id,
                     prompt=prompt,
@@ -2559,6 +2324,7 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
 
                 if not ok:
                     def _on_api_error(err_msg=reply):
+                        TerminalRenderer.finish_activity_tracker(tracker)
                         self._clear_active_instruction()
                         self._refresh_sidebar_limit_badge()
                         TerminalRenderer.insert_text(tab.term_buffer, tab.term_view, f"\n✗ Custom Model API Error:\n{err_msg}\n\n", "stderr")
@@ -2574,14 +2340,6 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
                 final_reply = reply
                 messages_hist.append({"role": "assistant", "content": reply})
 
-                def _render_reply(txt=reply, first_turn=(turn_idx == 0)):
-                    if first_turn:
-                        TerminalRenderer.insert_response_header(tab.term_buffer, tab.term_view)
-                    TerminalRenderer.insert_formatted_reply(tab.term_buffer, tab.term_view, txt)
-                    return False
-
-                GLib.idle_add(_render_reply)
-
                 blocks = [b.strip() for b in re.findall(r"```(?:bash|sh)?\n(.*?)```", reply, re.DOTALL) if b.strip()]
                 if not blocks:
                     break
@@ -2590,25 +2348,12 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
                 for cmd in blocks:
                     if cancel_ev.is_set():
                         break
-                    GLib.idle_add(TerminalRenderer.insert_tool_line, tab.term_buffer, tab.term_view, f"Run: $ {cmd}")
-                    t0 = time.time()
                     retcode, stdout, stderr, timed_out = run_shell_command(
                         cmd,
                         cwd=self.engine.cwd,
                         timeout=60,
                         env=get_extended_env(self.engine.model_id),
                     )
-                    elapsed = time.time() - t0
-
-                    def _render_cmd_out(out=stdout, err=stderr, rc=retcode, el=elapsed):
-                        if out:
-                            TerminalRenderer.insert_text(tab.term_buffer, tab.term_view, out + ("\n" if not out.endswith("\n") else ""), "out")
-                        if err:
-                            TerminalRenderer.insert_text(tab.term_buffer, tab.term_view, err + ("\n" if not err.endswith("\n") else ""), "stderr")
-                        TerminalRenderer.insert_status(tab.term_buffer, tab.term_view, ok=(rc == 0), exit_code=rc, elapsed=el)
-                        return False
-
-                    GLib.idle_add(_render_cmd_out)
                     combined = (stdout or stderr or "(no output)").strip()
                     obs_parts.append(f"$ {cmd}\nexit_code={retcode}\n{combined[:3000]}")
 
@@ -2630,8 +2375,11 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
             def _on_all_done():
                 self._clear_active_instruction()
                 self._refresh_sidebar_limit_badge()
+                TerminalRenderer.finish_activity_tracker(tracker, total_elapsed)
                 if not cancel_ev.is_set():
-                    TerminalRenderer.insert_response_footer(tab.term_buffer, tab.term_view)
+                    TerminalRenderer.insert_response_block(
+                        tab.term_buffer, tab.term_view, final_reply, total_elapsed
+                    )
                     TerminalRenderer.insert_status(
                         tab.term_buffer,
                         tab.term_view,
@@ -2640,7 +2388,7 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
                         detail=f"custom-api · {self.engine.model_name}",
                     )
                     if hasattr(self, "explorer") and self.explorer:
-                        self.explorer.rescan(force=True)
+                        self.explorer.rescan()
                     if synced_tg or getattr(self, "_current_task_id", None):
                         self._sync_immediate_reply(synced_tg, final_reply)
                         self._finish_sync_task("completed", final_reply)

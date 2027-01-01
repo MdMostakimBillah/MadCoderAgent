@@ -58,6 +58,7 @@ class ActivityTracker:
     insert_mark: Gtk.TextMark
     model_name: str = ""
     collapsed_default: bool = True
+    store_details: bool = True
     placeholder_start: Optional[Gtk.TextMark] = None
     placeholder_end: Optional[Gtk.TextMark] = None
     current_item: Optional[ActivitySection] = None
@@ -905,57 +906,60 @@ class TerminalRenderer:
         render_fn: Callable[[], None],
         count_step: bool = True,
         entry_label: Optional[str] = None,
+        skip_render: bool = False,
     ) -> None:
         """
         Appends a line-by-line detail block inside `section`.
-        If `section` is collapsed, the inserted content is immediately tagged invisible
-        and only the header summary updates; expanding reveals all recorded details.
+        When `skip_render=True` (summary-only mode), updates only the compact
+        header counters without inserting heavy hidden buffer tags/text.
         """
         if section is None or section.details_end_mark.get_deleted():
-            render_fn()
+            if not skip_render:
+                render_fn()
             return
 
-        # Remove bottom footer temporarily so new details land strictly before it
-        if not section.footer_start_mark.get_deleted() and not section.footer_end_mark.get_deleted():
-            fs = buffer.get_iter_at_mark(section.footer_start_mark)
-            fe = buffer.get_iter_at_mark(section.footer_end_mark)
-            if fs.get_offset() != fe.get_offset():
-                buffer.delete(fs, fe)
+        if not skip_render:
+            # Remove bottom footer temporarily so new details land strictly before it
+            if not section.footer_start_mark.get_deleted() and not section.footer_end_mark.get_deleted():
+                fs = buffer.get_iter_at_mark(section.footer_start_mark)
+                fe = buffer.get_iter_at_mark(section.footer_end_mark)
+                if fs.get_offset() != fe.get_offset():
+                    buffer.delete(fs, fe)
 
-        is_first_detail = (
-            buffer.get_iter_at_mark(section.details_start_mark).get_offset()
-            == buffer.get_iter_at_mark(section.details_end_mark).get_offset()
-        )
-        ins_it = buffer.get_iter_at_mark(section.details_end_mark)
-        tmp_start = buffer.create_mark(None, ins_it, True)
-        tmp_end = buffer.create_mark(None, ins_it, False)
+            is_first_detail = (
+                buffer.get_iter_at_mark(section.details_start_mark).get_offset()
+                == buffer.get_iter_at_mark(section.details_end_mark).get_offset()
+            )
+            ins_it = buffer.get_iter_at_mark(section.details_end_mark)
+            tmp_start = buffer.create_mark(None, ins_it, True)
+            tmp_end = buffer.create_mark(None, ins_it, False)
 
-        prev_mark = getattr(buffer, "_active_insert_mark", None)
-        prev_suppress = getattr(buffer, "_suppress_autoscroll", False)
-        buffer._active_insert_mark = tmp_end
-        buffer._suppress_autoscroll = bool(section.collapsed)
-        try:
-            if is_first_detail:
-                buffer.insert(buffer.get_iter_at_mark(tmp_end), "\n")
-            render_fn()
-            end_chk = buffer.get_iter_at_mark(tmp_end)
-            p_chk = end_chk.copy()
-            if not p_chk.backward_char() or buffer.get_text(p_chk, end_chk, True) != "\n":
-                buffer.insert(end_chk, "\n")
-        finally:
-            buffer._active_insert_mark = prev_mark
-            buffer._suppress_autoscroll = prev_suppress
+            prev_mark = getattr(buffer, "_active_insert_mark", None)
+            prev_suppress = getattr(buffer, "_suppress_autoscroll", False)
+            buffer._active_insert_mark = tmp_end
+            buffer._suppress_autoscroll = bool(section.collapsed)
+            try:
+                if is_first_detail:
+                    buffer.insert(buffer.get_iter_at_mark(tmp_end), "\n")
+                render_fn()
+                end_chk = buffer.get_iter_at_mark(tmp_end)
+                p_chk = end_chk.copy()
+                if not p_chk.backward_char() or buffer.get_text(p_chk, end_chk, True) != "\n":
+                    buffer.insert(end_chk, "\n")
+            finally:
+                buffer._active_insert_mark = prev_mark
+                buffer._suppress_autoscroll = prev_suppress
 
-        start_it = buffer.get_iter_at_mark(tmp_start)
-        end_it = buffer.get_iter_at_mark(tmp_end)
-        buffer.apply_tag(section.details_tag, start_it, end_it)
-        buffer.move_mark(section.details_end_mark, end_it)
-        if not section.footer_start_mark.get_deleted():
-            buffer.move_mark(section.footer_start_mark, end_it)
-        if not section.footer_end_mark.get_deleted():
-            buffer.move_mark(section.footer_end_mark, end_it)
-        buffer.delete_mark(tmp_start)
-        buffer.delete_mark(tmp_end)
+            start_it = buffer.get_iter_at_mark(tmp_start)
+            end_it = buffer.get_iter_at_mark(tmp_end)
+            buffer.apply_tag(section.details_tag, start_it, end_it)
+            buffer.move_mark(section.details_end_mark, end_it)
+            if not section.footer_start_mark.get_deleted():
+                buffer.move_mark(section.footer_start_mark, end_it)
+            if not section.footer_end_mark.get_deleted():
+                buffer.move_mark(section.footer_end_mark, end_it)
+            buffer.delete_mark(tmp_start)
+            buffer.delete_mark(tmp_end)
 
         if entry_label:
             section.entries.append(entry_label)
@@ -964,7 +968,7 @@ class TerminalRenderer:
         cls._render_activity_header(section)
         cls._render_activity_footer(section)
 
-        if view and not section.collapsed:
+        if view and not section.collapsed and not skip_render:
             cls.scroll_to_bottom(view, buffer)
 
     @classmethod
@@ -975,8 +979,9 @@ class TerminalRenderer:
         model_name: str = "",
         collapsed_default: bool = True,
         show_placeholder: bool = True,
+        store_details: bool = True,
     ) -> ActivityTracker:
-        """Starts an ActivityTracker that renders per-action collapsible items (Thought, Explored, Ran, Edited, Wrote)."""
+        """Starts an ActivityTracker that renders per-action items or a lightweight single-line status."""
         cls.setup_tags(buffer)
         if view:
             cls.ensure_activity_handlers_attached(view)
@@ -1012,9 +1017,54 @@ class TerminalRenderer:
             insert_mark=insert_mark,
             model_name=model_name,
             collapsed_default=bool(collapsed_default),
+            store_details=bool(store_details),
             placeholder_start=p_start,
             placeholder_end=p_end,
         )
+
+    @classmethod
+    def update_activity_placeholder(
+        cls,
+        tracker: Optional[ActivityTracker],
+        status_text: str,
+    ) -> None:
+        """Updates the single non-scrolling Working placeholder line in place."""
+        if not tracker or tracker.finished:
+            return
+        if not tracker.placeholder_start or not tracker.placeholder_end:
+            return
+        if tracker.placeholder_start.get_deleted() or tracker.placeholder_end.get_deleted():
+            return
+        buf = tracker.buffer
+        ps = buf.get_iter_at_mark(tracker.placeholder_start)
+        pe = buf.get_iter_at_mark(tracker.placeholder_end)
+        clean = " ".join((status_text or "Working…").splitlines()).strip()
+        if not clean.endswith("\n"):
+            clean += "\n"
+        prev_suppress = getattr(buf, "_suppress_autoscroll", False)
+        buf._suppress_autoscroll = True
+        try:
+            if ps.get_offset() != pe.get_offset():
+                buf.delete(ps, pe)
+            tmp_p = buf.create_mark(None, buf.get_iter_at_mark(tracker.placeholder_start), False)
+            tt = buf.get_tag_table()
+            dot_t = tt.lookup("act_dot_thought")
+            meta_t = tt.lookup("act_hdr_meta")
+            if dot_t:
+                buf.insert_with_tags(buf.get_iter_at_mark(tmp_p), "○ ", dot_t)
+            else:
+                buf.insert(buf.get_iter_at_mark(tmp_p), "○ ")
+            if meta_t:
+                buf.insert_with_tags(buf.get_iter_at_mark(tmp_p), clean, meta_t)
+            else:
+                buf.insert(buf.get_iter_at_mark(tmp_p), clean)
+            end_it = buf.get_iter_at_mark(tmp_p)
+            buf.move_mark(tracker.placeholder_end, end_it)
+            if not tracker.insert_mark.get_deleted():
+                buf.move_mark(tracker.insert_mark, end_it)
+            buf.delete_mark(tmp_p)
+        finally:
+            buf._suppress_autoscroll = prev_suppress
 
     @classmethod
     def _clear_tracker_placeholder(cls, tracker: Optional[ActivityTracker]) -> None:
@@ -1065,7 +1115,15 @@ class TerminalRenderer:
             sec = tracker.current_item
             if elapsed is not None:
                 sec.elapsed = elapsed
-            cls.append_activity_detail(sec, buf, view, render_fn, count_step=True, entry_label=entry_label)
+            cls.append_activity_detail(
+                sec,
+                buf,
+                view,
+                render_fn,
+                count_step=True,
+                entry_label=entry_label,
+                skip_render=(not tracker.store_details and sec.collapsed),
+            )
             return sec
 
         if tracker.current_item is not None:
@@ -1083,7 +1141,15 @@ class TerminalRenderer:
         sec.elapsed = elapsed
         tracker.items.append(sec)
         tracker.current_item = sec
-        cls.append_activity_detail(sec, buf, view, render_fn, count_step=True, entry_label=entry_label)
+        cls.append_activity_detail(
+            sec,
+            buf,
+            view,
+            render_fn,
+            count_step=True,
+            entry_label=entry_label,
+            skip_render=(not tracker.store_details and sec.collapsed),
+        )
         return sec
 
     @classmethod
@@ -1095,6 +1161,8 @@ class TerminalRenderer:
         """Attaches command/tool output inside the active 'ran' item (or creates one)."""
         if tracker is None or tracker.insert_mark.get_deleted():
             render_fn()
+            return
+        if not tracker.store_details:
             return
         cls._clear_tracker_placeholder(tracker)
         if (
@@ -1117,6 +1185,8 @@ class TerminalRenderer:
         text: str,
     ) -> None:
         """Inserts visible intermediate agent narration between collapsible action items."""
+        if tracker is not None and not tracker.store_details:
+            return
         clean = (text or "").strip()
         if not clean:
             return
@@ -1278,7 +1348,7 @@ class TerminalRenderer:
 
         def _on_changed(a):
             buf = view.get_buffer() if hasattr(view, "get_buffer") else None
-            if buf and getattr(buf, "_welcome_centering", False):
+            if buf and (getattr(buf, "_welcome_centering", False) or getattr(buf, "_suppress_autoscroll", False)):
                 return
             if getattr(view, "_autoscroll", True):
                 view._programmatic_scroll = True
@@ -2085,6 +2155,25 @@ class TerminalRenderer:
         if not buffer or not text:
             return
 
+        prev_suppress = getattr(buffer, "_suppress_autoscroll", False)
+        buffer._suppress_autoscroll = True
+        try:
+            cls._insert_formatted_reply_body(buffer, view, text, max_lines)
+        finally:
+            buffer._suppress_autoscroll = prev_suppress
+        if view and not prev_suppress:
+            cls.scroll_to_bottom(view, buffer)
+
+    @classmethod
+    def _insert_formatted_reply_body(
+        cls,
+        buffer: Gtk.TextBuffer,
+        view: Optional[Gtk.TextView],
+        text: str,
+        max_lines: int = 5000,
+    ) -> None:
+        """Internal implementation for markdown response rendering without per-token autoscroll."""
+
         text = cls.clean_text(text)
         lines = text.split("\n")
         in_code_block = False
@@ -2286,9 +2375,16 @@ class TerminalRenderer:
         body = (text or "").strip()
         if not body:
             return
-        cls.insert_response_header(buffer, view, elapsed)
-        cls.insert_formatted_reply(buffer, view, body)
-        cls.insert_response_footer(buffer, view)
+        prev_suppress = getattr(buffer, "_suppress_autoscroll", False)
+        buffer._suppress_autoscroll = True
+        try:
+            cls.insert_response_header(buffer, view, elapsed)
+            cls.insert_formatted_reply(buffer, view, body)
+            cls.insert_response_footer(buffer, view)
+        finally:
+            buffer._suppress_autoscroll = prev_suppress
+        if view and not prev_suppress:
+            cls.scroll_to_bottom(view, buffer)
 
     @classmethod
     def insert_status(
@@ -2700,7 +2796,7 @@ class TerminalRenderer:
 
                         if (thinking or tool_calls) and tracker is None:
                             tracker = cls.begin_activity_tracker(
-                                buffer, view, collapsed_default=True, show_placeholder=False
+                                buffer, view, collapsed_default=True, show_placeholder=False, store_details=False
                             )
 
                         # Agent Thinking
@@ -2808,7 +2904,7 @@ class TerminalRenderer:
                                 preview = out + "\n\n"
                             if tracker is None:
                                 tracker = cls.begin_activity_tracker(
-                                    buffer, view, collapsed_default=True, show_placeholder=False
+                                    buffer, view, collapsed_default=True, show_placeholder=False, store_details=False
                                 )
                             cls.add_activity_output(
                                 tracker,
