@@ -51,6 +51,9 @@ class VSCodeExplorerView(Gtk.Box):
         self.active_row_widget: Optional[Gtk.Widget] = None
         self.active_row_index: int = -1
         self._current_row_count: int = 0
+        self._row_widgets: Dict[str, Gtk.Widget] = {}
+        self._row_indices: Dict[str, int] = {}
+        self._debounced_scan_id: Optional[int] = None
         self._dirty: bool = False
         self.selected_path: Optional[str] = None
         self._clipboard_paths: List[str] = []
@@ -589,6 +592,14 @@ class VSCodeExplorerView(Gtk.Box):
         self.active_row_widget = None
         self.active_row_index = -1
         self._current_row_count = 0
+        self._row_widgets.clear()
+        self._row_indices.clear()
+        if self._debounced_scan_id:
+            try:
+                GLib.source_remove(self._debounced_scan_id)
+            except Exception:
+                pass
+            self._debounced_scan_id = None
 
         while child := self.tree_container.get_first_child():
             self.tree_container.remove(child)
@@ -711,6 +722,8 @@ class VSCodeExplorerView(Gtk.Box):
             )
             row.add_controller(rclick)
 
+            self._row_widgets[abs_p] = row
+            self._row_indices[abs_p] = self._current_row_count
             self.tree_container.append(row)
             self._current_row_count += 1
 
@@ -810,14 +823,54 @@ class VSCodeExplorerView(Gtk.Box):
             )
             row.add_controller(rclick)
 
+            self._row_widgets[abs_p] = row
+            self._row_indices[abs_p] = self._current_row_count
             self.tree_container.append(row)
             self._current_row_count += 1
 
+    @staticmethod
+    def _apply_row_agent_css(row: Optional[Gtk.Widget], action: str, active: bool) -> None:
+        """Toggles agent active highlight classes in O(1) without rebuilding the tree."""
+        if not row:
+            return
+        for cls_name in (
+            "vscode-row-active-agent",
+            "vscode-row-active-checking",
+            "vscode-row-active-writing",
+            "vscode-row-active-updating",
+        ):
+            row.remove_css_class(cls_name)
+        if not active:
+            return
+        row.add_css_class("vscode-row-active-agent")
+        act = (action or "").lower()
+        if "check" in act:
+            row.add_css_class("vscode-row-active-checking")
+        elif "writ" in act or "creat" in act:
+            row.add_css_class("vscode-row-active-writing")
+        else:
+            row.add_css_class("vscode-row-active-updating")
+
+    def _schedule_debounced_rescan(self) -> None:
+        """Coalesces rapid Explorer tree rebuilds during multi-step agent runs."""
+        if self._debounced_scan_id:
+            return
+
+        def _run():
+            self._debounced_scan_id = None
+            if self.get_visible():
+                self.rescan(force=True)
+            else:
+                self._dirty = True
+            return False
+
+        self._debounced_scan_id = GLib.timeout_add(320, _run)
+
     def set_agent_activity(self, path: str, action: str):
         """
-        Moves the live running robot icon directly to this file or folder,
-        highlights the exact target on screen, expands ancestor folders,
-        and automatically scrolls the explorer view to show the exact position of the AI.
+        Highlights the file the agent is currently working on cleanly and cheaply:
+        uses O(1) in-place CSS row highlighting if already visible in the tree,
+        avoiding full directory tree rebuilds.
         """
         cwd = getattr(self.engine, "cwd", os.getcwd())
         if not os.path.isabs(path):
@@ -825,6 +878,7 @@ class VSCodeExplorerView(Gtk.Box):
         else:
             abs_p = os.path.abspath(path)
 
+        prev_row = self.active_row_widget
         self.agent_active_file = abs_p
         self.agent_action = action
 
@@ -849,7 +903,18 @@ class VSCodeExplorerView(Gtk.Box):
             self._dirty = True
             return
 
-        self.rescan(force=True)
+        # Fast path: file row already rendered in tree -> update highlight in place
+        existing_row = self._row_widgets.get(abs_p)
+        if existing_row is not None and existing_row.get_parent() is self.tree_container:
+            if prev_row is not None and prev_row is not existing_row:
+                self._apply_row_agent_css(prev_row, "", False)
+            self._apply_row_agent_css(existing_row, action, True)
+            self.active_row_widget = existing_row
+            self.active_row_index = self._row_indices.get(abs_p, -1)
+            self.scroll_to_active_file()
+            return
+
+        self._schedule_debounced_rescan()
 
     def scroll_to_active_file(self):
         """Automatically scrolls the file tree to show the active file."""
@@ -888,10 +953,15 @@ class VSCodeExplorerView(Gtk.Box):
             return False
 
         GLib.idle_add(_do_scroll)
-        GLib.timeout_add(40, _do_scroll)
-        GLib.timeout_add(120, _do_scroll)
 
     def clear_agent_active(self):
+        if self._debounced_scan_id:
+            try:
+                GLib.source_remove(self._debounced_scan_id)
+            except Exception:
+                pass
+            self._debounced_scan_id = None
+        prev_row = self.active_row_widget
         self.agent_active_file = None
         self.agent_action = ""
         self.active_row_widget = None
@@ -903,6 +973,10 @@ class VSCodeExplorerView(Gtk.Box):
 
         if not self.get_visible():
             self._dirty = True
+            return
+
+        if not self.agent_edited_files and prev_row is not None:
+            self._apply_row_agent_css(prev_row, "", False)
             return
 
         self.rescan(force=True)

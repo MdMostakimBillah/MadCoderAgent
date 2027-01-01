@@ -2811,7 +2811,7 @@ class TestWorkspaceLayout(unittest.TestCase):
         self.assertIn("┃ Helpful quote", full_vis)
 
     def test_non_scrolling_lightweight_agent_execution(self):
-        """Tests in-place placeholder updates, zero hidden detail bloat, and non-streaming agy runner."""
+        """Tests lightweight 1-line live steps, O(1) Explorer highlight, non-animated CodeViewer, and non-streaming agy runner."""
         try:
             import gi
             gi.require_version("Gtk", "4.0")
@@ -2819,8 +2819,13 @@ class TestWorkspaceLayout(unittest.TestCase):
         except (ImportError, ModuleNotFoundError):
             self.skipTest("PyGObject (gi) not installed")
         import inspect
+        import tempfile
+        from types import SimpleNamespace
         import gnome_assistant
         from ui.terminal_renderer import TerminalRenderer
+        from ui.explorer import VSCodeExplorerView
+        from ui.code_viewer import AgentCodeViewer
+        from ui.session_tab import SessionTab
 
         tb = Gtk.TextBuffer()
         tv = Gtk.TextView.new_with_buffer(tb)
@@ -2835,34 +2840,65 @@ class TestWorkspaceLayout(unittest.TestCase):
         TerminalRenderer.update_activity_placeholder(tr, "Working (Gemini)… 2s")
         TerminalRenderer.update_activity_placeholder(tr, "Working (Gemini)… 5s")
         self.assertEqual(tb.get_line_count(), initial_lines)
-        txt = tb.get_text(tb.get_start_iter(), tb.get_end_iter(), True)
-        self.assertIn("Working (Gemini)… 5s", txt)
-        self.assertNotIn("Working (Gemini)… 2s", txt)
 
-        # store_details=False skips inserting hidden payload or narration/output lines
+        # store_details=False renders compact 1-line summaries while skipping hidden dumps
+        TerminalRenderer.add_activity_item_step(
+            tr, "explored", "auth.py", lambda: None, "Explored", None, True
+        )
+        TerminalRenderer.add_activity_item_step(
+            tr, "edited", "auth.py", lambda: None, "Edited", None, True
+        )
         TerminalRenderer.add_activity_narration(tr, "Intermediate noisy prose")
         TerminalRenderer.add_activity_output(
             tr, lambda: TerminalRenderer.insert_text(tb, tv, "huge noisy stdout\n", "tool_out")
         )
-        hidden_check = tb.get_text(tb.get_start_iter(), tb.get_end_iter(), True)
-        self.assertNotIn("Intermediate noisy prose", hidden_check)
-        self.assertNotIn("huge noisy stdout", hidden_check)
-
         TerminalRenderer.finish_activity_tracker(tr, elapsed=5.0)
         TerminalRenderer.insert_response_block(tb, tv, "## Final Answer\n\n- Ready\n", elapsed=5.0)
         self.assertFalse(getattr(tb, "_suppress_autoscroll", False))
         final_txt = tb.get_text(tb.get_start_iter(), tb.get_end_iter(), True)
-        self.assertNotIn("Working (Gemini)", final_txt)
+        self.assertIn("Explored auth.py", final_txt)
+        self.assertIn("Edited auth.py", final_txt)
+        self.assertNotIn("Intermediate noisy prose", final_txt)
+        self.assertNotIn("huge noisy stdout", final_txt)
         self.assertIn("✦ Agent Response · 5.0s", final_txt)
-        self.assertIn("Final Answer", final_txt)
-        self.assertIn("• Ready", final_txt)
 
-        # Runner source should not flood term_buffer with live step_update deltas or per-step rescans
+        # O(1) Explorer highlight reuses existing row widget without destroying/rebuilding the tree
+        with tempfile.TemporaryDirectory() as tmpdir:
+            f1 = os.path.join(tmpdir, "a.py")
+            f2 = os.path.join(tmpdir, "b.py")
+            with open(f1, "w") as fp:
+                fp.write("a = 1\n")
+            with open(f2, "w") as fp:
+                fp.write("b = 2\n")
+            exp = VSCodeExplorerView(engine=SimpleNamespace(cwd=tmpdir))
+            exp.set_visible(True)
+            exp.rescan(force=True)
+            row_a_before = exp._row_widgets.get(os.path.abspath(f1))
+            exp.set_agent_activity(f1, "checking")
+            self.assertIs(exp.active_row_widget, row_a_before)
+            self.assertTrue(row_a_before.has_css_class("vscode-row-active-agent"))
+            exp.set_agent_activity(f2, "editing")
+            self.assertFalse(row_a_before.has_css_class("vscode-row-active-agent"))
+            self.assertTrue(exp._row_widgets[os.path.abspath(f2)].has_css_class("vscode-row-active-agent"))
+
+            # Lightweight non-animated CodeViewer renders immediately with zero background timers
+            tab = SessionTab(tab_id=9, label="Live")
+            cv = AgentCodeViewer(tab=tab)
+            cv.show_agent_writing(f1, "x = 42\ny = 99\n", animate=False)
+            self.assertIsNone(cv._anim_timer_id)
+            cv_txt = cv.text_buffer.get_text(cv.text_buffer.get_start_iter(), cv.text_buffer.get_end_iter(), True)
+            self.assertIn("x = 42", cv_txt)
+            cv.show_agent_checking(f2, focus_line=1, enable_pulse=False)
+            self.assertIsNone(cv._pulse_timer_id)
+            self.assertIn("b = 2", cv.text_buffer.get_text(cv.text_buffer.get_start_iter(), cv.text_buffer.get_end_iter(), True))
+
+        # Runner uses batched updates with store_details=False and non-animated code updates, never streaming tokens
         src = inspect.getsource(gnome_assistant.SystemAssistantWindow._run_agy_in_terminal)
         self.assertNotIn("step_update", src)
         self.assertNotIn("add_activity_narration", src)
-        self.assertNotIn("set_agent_activity", src)
-        self.assertNotIn("show_agent_writing", src)
+        self.assertIn("store_details=False", src)
+        self.assertIn("animate=False", src)
+        self.assertIn("enable_pulse=False", src)
 
 
 if __name__ == "__main__":

@@ -2057,7 +2057,11 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
             out_t.start()
             err_t.start()
 
-            def collect_post_run_summary():
+            def _noop():
+                return None
+
+            def process_transcript_slice() -> bool:
+                """Reads newly appended transcript steps in one lightweight batch and updates UI once."""
                 nonlocal last_file_pos, final_resp, transcript_path
                 if not transcript_path and active_conv_id:
                     cand_full = os.path.expanduser(
@@ -2070,35 +2074,156 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
                         transcript_path = cand_full
                     elif os.path.exists(cand):
                         transcript_path = cand
+                    if transcript_path and last_file_pos == 0 and not processed_steps:
+                        try:
+                            with open(transcript_path, "r", encoding="utf-8") as tf:
+                                for line in tf:
+                                    if not line.strip():
+                                        continue
+                                    try:
+                                        sd = json.loads(line.strip())
+                                        s_idx = sd.get("step_index", 0)
+                                        s_type = sd.get("type", "")
+                                        processed_steps.add(f"{s_idx}_{s_type}")
+                                    except Exception:
+                                        pass
+                                last_file_pos = tf.tell()
+                        except Exception:
+                            pass
+                        return False
+
                 if not transcript_path or not os.path.exists(transcript_path):
-                    return
+                    return False
+
                 try:
-                    with open(transcript_path, "r", encoding="utf-8") as tf:
-                        tf.seek(last_file_pos)
-                        for nl in tf:
-                            if not nl.strip():
-                                continue
-                            try:
-                                step_dict = json.loads(nl.strip())
-                            except Exception:
-                                continue
-                            parsed = parse_step(step_dict, processed_steps)
-                            if not parsed:
-                                continue
-                            for action in parsed.tool_actions:
-                                summary_pieces.append(action.summary_text)
-                            if parsed.final_response:
-                                final_resp = parsed.final_response
-                        last_file_pos = tf.tell()
+                    cur_size = os.path.getsize(transcript_path)
+                    if cur_size <= last_file_pos:
+                        return False
                 except Exception:
                     pass
 
-            # Lightweight non-scrolling heartbeat: updates the single placeholder line cleanly without
-            # flooding GTK buffers, animations, or explorer rescans while the agent works.
+                batch_steps = []
+                latest_file_op = None
+                latest_status = ""
+                try:
+                    with open(transcript_path, "r", encoding="utf-8") as tf:
+                        tf.seek(last_file_pos)
+                        lines = tf.readlines()
+                        last_file_pos = tf.tell()
+
+                    for nl in lines:
+                        if not nl.strip():
+                            continue
+                        try:
+                            step_dict = json.loads(nl.strip())
+                        except Exception:
+                            continue
+                        parsed = parse_step(step_dict, processed_steps)
+                        if not parsed:
+                            continue
+
+                        if parsed.thinking:
+                            el_now = time.time() - start_time
+                            th_preview = " ".join(parsed.thinking.splitlines()[0].split())[:64]
+                            batch_steps.append(("thought", th_preview, "Thought", el_now, False))
+                            latest_status = "Agent Thinking..."
+
+                        for action in parsed.tool_actions:
+                            op = action.op_type
+                            fp = action.file_path
+                            fn = (os.path.basename(fp) or fp) if fp else ""
+                            if op == "writing":
+                                c = clean_val(action.args.get("Content", ""))
+                                is_append = bool(action.args.get("Append", action.args.get("_is_append", False)))
+                                batch_steps.append(("wrote", fn, "Wrote", None, True))
+                                latest_file_op = ("writing", fp, op, (c, is_append))
+                                latest_status = f"Adding Lines to {fn}" if is_append else f"Writing {fn}"
+                            elif op == "editing":
+                                from core.runner import extract_edit_pairs
+                                edit_pairs = action.args.get("_edit_pairs") or extract_edit_pairs(action.args)
+                                tgt, rpl = edit_pairs[0] if edit_pairs else (
+                                    clean_val(action.args.get("Target", "")),
+                                    clean_val(action.args.get("Replacement", "")),
+                                )
+                                start_ln = action.args.get("_start_line")
+                                batch_steps.append(("edited", fn, "Edited", None, True))
+                                latest_file_op = ("editing", fp, op, (tgt, rpl, start_ln))
+                                ln_info = f" (Ln {start_ln})" if start_ln else ""
+                                latest_status = f"Updating {fn}{ln_info}"
+                            elif op == "checking":
+                                start_ln = action.args.get("StartLine", 1)
+                                try:
+                                    start_ln = int(start_ln)
+                                except Exception:
+                                    start_ln = 1
+                                batch_steps.append(("explored", fn, "Explored", None, True))
+                                latest_file_op = ("checking", fp, op, start_ln)
+                                latest_status = f"Checking {fn} (Ln {start_ln})"
+                            elif op == "updating":
+                                batch_steps.append(("edited", fn, "Edited", None, True))
+                                if fp:
+                                    latest_file_op = ("checking", fp, "editing", 1)
+                                    latest_status = f"Updating {fn}"
+                            elif op == "command":
+                                cmd_line = clean_val(action.args.get("CommandLine", ""))
+                                cmd_short = " ".join(cmd_line.split())[:48] or "command"
+                                batch_steps.append(("ran", cmd_short, "Ran", None, True))
+                                latest_status = f"Run: {cmd_line[:24]}"
+                            elif op == "subagent":
+                                sub_role = clean_val(action.args.get("Role", "Subagent"))
+                                batch_steps.append(("tool", sub_role, f"Subagent ({sub_role})", None, False))
+                                latest_status = f"Subagent: {sub_role}"
+                            else:
+                                tname = action.name
+                                batch_steps.append(("tool", tname, f"Tool: {tname}", None, False))
+                                latest_status = f"Tool: {tname}"
+                            summary_pieces.append(action.summary_text)
+
+                        if parsed.final_response:
+                            final_resp = parsed.final_response
+                except Exception:
+                    pass
+
+                if not batch_steps and not latest_file_op and not latest_status:
+                    return False
+
+                def _apply_slice_ui():
+                    if stream_state["full"]:
+                        return False
+                    for cat, lbl, title, el_s, merge in batch_steps:
+                        TerminalRenderer.add_activity_item_step(
+                            tracker, cat, lbl, _noop, title, el_s, merge
+                        )
+                    if latest_file_op:
+                        op_kind, fp, exp_op, payload = latest_file_op
+                        if fp:
+                            tab.last_agent_file = fp
+                            if hasattr(self, "explorer") and self.explorer:
+                                self.explorer.set_agent_activity(fp, exp_op)
+                            if op_kind == "writing":
+                                body, is_append = payload
+                                self._reveal_code_area(tab)
+                                tab.code_viewer.show_agent_writing(fp, body, is_append, animate=False)
+                            elif op_kind == "editing":
+                                tgt, rpl, start_ln = payload
+                                self._reveal_code_area(tab)
+                                tab.code_viewer.show_agent_editing(fp, tgt, rpl, start_ln, animate=False)
+                            elif op_kind == "checking":
+                                tab.code_viewer.show_agent_checking(fp, "", payload, enable_pulse=False)
+                    if latest_status and hasattr(tab, "pip_card") and tab.pip_card:
+                        tab.pip_card.set_status(latest_status)
+                    return False
+
+                GLib.idle_add(_apply_slice_ui)
+                return True
+
+            # Batched 0.55s live loop: shows compact 1-line steps + instant Explorer/Code Preview
+            # updates without token streaming, hidden TextBuffer bloat, or 25ms animation lag.
             last_hb = 0.0
             while proc.poll() is None:
+                had_updates = process_transcript_slice()
                 now = time.time()
-                if now - last_hb >= 1.0:
+                if not had_updates and not tracker.items and (now - last_hb >= 1.2):
                     last_hb = now
                     el_s = int(now - start_time)
                     status_lbl = (
@@ -2107,7 +2232,7 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
                         else f"Working ({self.engine.model_name})…"
                     )
                     GLib.idle_add(TerminalRenderer.update_activity_placeholder, tracker, status_lbl)
-                time.sleep(0.35)
+                time.sleep(0.55)
 
             out_t.join(timeout=1.0)
             err_t.join(timeout=1.0)
@@ -2115,8 +2240,7 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
             elapsed_total = time.time() - start_time
             code = proc.returncode or 0
 
-            if (not final_resp) or synced_tg or self.telegram.auto_sync:
-                collect_post_run_summary()
+            process_transcript_slice()
 
             def on_done():
                 was_active = tab.active_process is proc

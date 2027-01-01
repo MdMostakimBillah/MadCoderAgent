@@ -287,7 +287,6 @@ class AgentCodeViewer(Gtk.Box):
             return False
 
         GLib.idle_add(_do_scroll)
-        GLib.timeout_add(50, _do_scroll)
 
     def _start_checking_pulse(self, target_line: int):
         self._cancel_pulse()
@@ -319,7 +318,13 @@ class AgentCodeViewer(Gtk.Box):
             self._pulse_timer_id = None
         self._clear_robot_cursor()
 
-    def show_agent_checking(self, file_path: str, search_target: str = "", focus_line: int = 1):
+    def show_agent_checking(
+        self,
+        file_path: str,
+        search_target: str = "",
+        focus_line: int = 1,
+        enable_pulse: bool = True,
+    ):
         """Shows the file with syntax highlighting, centering the line the agent is checking."""
         if not file_path or not os.path.exists(file_path):
             return
@@ -327,8 +332,11 @@ class AgentCodeViewer(Gtk.Box):
         self._cancel_animation()
         self.current_file_path = os.path.abspath(file_path)
         curr_mode = getattr(self.tab, "view_mode", "terminal")
-        # Do not auto-open code view; only remain visible if user opened it manually
-        self.set_visible(curr_mode in ("pip", "split"))
+        pane_visible = bool(
+            self.section_pane and hasattr(self.section_pane, "get_visible") and self.section_pane.get_visible()
+        )
+        # Preserve already-visible code pane without forcing terminal-only test mode open
+        self.set_visible(pane_visible or curr_mode in ("pip", "split"))
 
         self._update_file_metadata(file_path)
 
@@ -342,7 +350,7 @@ class AgentCodeViewer(Gtk.Box):
 
         try:
             with open(file_path, "r", encoding="utf-8", errors="replace") as f:
-                content = f.read(300000)
+                content = f.read(100000)
         except Exception:
             content = ""
 
@@ -364,7 +372,8 @@ class AgentCodeViewer(Gtk.Box):
         self._highlight_line(target_line)
         self.scroll_to_line(target_line)
         self._place_robot_cursor(target_line, "AI ▋")
-        self._start_checking_pulse(target_line)
+        if enable_pulse:
+            self._start_checking_pulse(target_line)
 
         # Preserve split or pip mode if active, but default terminal mode remains full view
         if hasattr(self.tab, "set_view_mode"):
@@ -376,8 +385,14 @@ class AgentCodeViewer(Gtk.Box):
         if hasattr(self.tab, "pip_card") and self.tab.pip_card:
             self.tab.pip_card.set_status(f"Checking (Ln {target_line})")
 
-    def show_agent_writing(self, file_path: str, new_content: str, is_append: bool = False):
-        """Typing animation showing the agent writing code with syntax colorization and auto-scroll."""
+    def show_agent_writing(
+        self,
+        file_path: str,
+        new_content: str,
+        is_append: bool = False,
+        animate: bool = True,
+    ):
+        """Shows the agent writing code with syntax colorization (single-pass when animate=False)."""
         self._cancel_animation()
         self.current_file_path = os.path.abspath(file_path)
 
@@ -412,7 +427,7 @@ class AgentCodeViewer(Gtk.Box):
         if is_append and os.path.exists(file_path) and os.path.isfile(file_path):
             try:
                 with open(file_path, "r", encoding="utf-8", errors="replace") as f_ex:
-                    disk_content = f_ex.read(500000)
+                    disk_content = f_ex.read(120000)
                 if new_content and disk_content.endswith(new_content):
                     orig_content = disk_content[:-len(new_content)]
                 elif new_content.strip() and disk_content.rstrip().endswith(new_content.strip()):
@@ -429,6 +444,26 @@ class AgentCodeViewer(Gtk.Box):
             existing_lines = 0
 
         start_line = max(1, existing_lines + 1)
+        if not animate:
+            batch_text = "".join(f"[+] {l}" if not l.startswith("[+] ") else l for l in lines)
+            if not batch_text.endswith("\n"):
+                batch_text += "\n"
+            end_it = self.text_buffer.get_end_iter()
+            self.text_buffer.insert_with_tags_by_name(end_it, batch_text, "diff_add")
+            if is_append and existing_lines > 0:
+                self.status_text = f"Agent Added {len(lines)} Lines (Ln {start_line})"
+            else:
+                self.status_text = f"Agent Wrote File ({len(lines)} lines)"
+            self.is_writing = False
+            self.status_pill.set_text(self.status_text)
+            self.sync_header()
+            self._place_robot_cursor(max(1, existing_lines + len(lines)), "AI ▋")
+            self.scroll_to_line(start_line)
+            if hasattr(self.tab, "pip_card") and self.tab.pip_card:
+                pip_msg = f"Adding Lines to {fn} (Ln {start_line})" if (is_append and existing_lines > 0) else f"Writing {fn}"
+                self.tab.pip_card.set_status(pip_msg)
+            return
+
         if is_append and existing_lines > 0:
             self.status_text = f"Agent Adding Lines (Ln {start_line})..."
         else:
@@ -477,8 +512,15 @@ class AgentCodeViewer(Gtk.Box):
             pip_msg = f"Adding Lines to {fn} (Ln {start_line})" if (is_append and existing_lines > 0) else f"Writing {fn}"
             self.tab.pip_card.set_status(pip_msg)
 
-    def show_agent_editing(self, file_path: str, target: str, replacement: str, focus_line: Optional[int] = None):
-        """Shows diff animation where target is deleted and replacement is typed at the exact line position."""
+    def show_agent_editing(
+        self,
+        file_path: str,
+        target: str,
+        replacement: str,
+        focus_line: Optional[int] = None,
+        animate: bool = True,
+    ):
+        """Shows diff highlighting where target is replaced at the exact line position."""
         self._cancel_animation()
         self.current_file_path = os.path.abspath(file_path)
 
@@ -501,7 +543,7 @@ class AgentCodeViewer(Gtk.Box):
 
         try:
             with open(file_path, "r", encoding="utf-8", errors="replace") as f:
-                content = f.read(500000)
+                content = f.read(120000)
         except Exception:
             content = ""
 
@@ -613,39 +655,55 @@ class AgentCodeViewer(Gtk.Box):
         self.scroll_to_line(focus_line_target)
 
         if add_lines:
-            curr_repl = [0]
-            step_sz = max(1, len(add_lines) // 10)
-
-            def _step_repl():
-                if curr_repl[0] >= len(add_lines):
-                    if not del_lines:
-                        self.status_text = f"Agent Added {len(add_lines)} Lines (Ln {add_line})"
-                    else:
-                        self.status_text = f"Agent Updated File (Ln {add_line})"
-                    self.is_writing = False
-                    self.status_pill.set_text(self.status_text)
-                    self.sync_header()
-                    self._anim_timer_id = None
-                    self.scroll_to_line(add_line)
-                    self._clear_robot_cursor()
-                    return GLib.SOURCE_REMOVE
-
-                next_repl = min(len(add_lines), curr_repl[0] + step_sz)
-                batch_lines = add_lines[curr_repl[0]:next_repl]
-                curr_repl[0] = next_repl
-
-                batch_text = "".join(f"[+] {l}" if not l.startswith("[+] ") else l for l in batch_lines)
+            if not animate:
+                batch_text = "".join(f"[+] {l}" if not l.startswith("[+] ") else l for l in add_lines)
                 if not batch_text.endswith("\n"):
                     batch_text += "\n"
-
                 it = self.text_buffer.get_iter_at_mark(repl_mark)
                 self.text_buffer.insert_with_tags_by_name(it, batch_text, "diff_add")
-                curr_add_pos = add_line + curr_repl[0]
-                self._place_robot_cursor(curr_add_pos, "AI ▋")
-                self.scroll_to_line(curr_add_pos)
-                return GLib.SOURCE_CONTINUE
+                if not del_lines:
+                    self.status_text = f"Agent Added {len(add_lines)} Lines (Ln {add_line})"
+                else:
+                    self.status_text = f"Agent Updated File (Ln {add_line})"
+                self.is_writing = False
+                self.status_pill.set_text(self.status_text)
+                self.sync_header()
+                self._place_robot_cursor(add_line + len(add_lines), "AI ▋")
+                self.scroll_to_line(add_line)
+            else:
+                curr_repl = [0]
+                step_sz = max(1, len(add_lines) // 10)
 
-            self._anim_timer_id = GLib.timeout_add(25, _step_repl)
+                def _step_repl():
+                    if curr_repl[0] >= len(add_lines):
+                        if not del_lines:
+                            self.status_text = f"Agent Added {len(add_lines)} Lines (Ln {add_line})"
+                        else:
+                            self.status_text = f"Agent Updated File (Ln {add_line})"
+                        self.is_writing = False
+                        self.status_pill.set_text(self.status_text)
+                        self.sync_header()
+                        self._anim_timer_id = None
+                        self.scroll_to_line(add_line)
+                        self._clear_robot_cursor()
+                        return GLib.SOURCE_REMOVE
+
+                    next_repl = min(len(add_lines), curr_repl[0] + step_sz)
+                    batch_lines = add_lines[curr_repl[0]:next_repl]
+                    curr_repl[0] = next_repl
+
+                    batch_text = "".join(f"[+] {l}" if not l.startswith("[+] ") else l for l in batch_lines)
+                    if not batch_text.endswith("\n"):
+                        batch_text += "\n"
+
+                    it = self.text_buffer.get_iter_at_mark(repl_mark)
+                    self.text_buffer.insert_with_tags_by_name(it, batch_text, "diff_add")
+                    curr_add_pos = add_line + curr_repl[0]
+                    self._place_robot_cursor(curr_add_pos, "AI ▋")
+                    self.scroll_to_line(curr_add_pos)
+                    return GLib.SOURCE_CONTINUE
+
+                self._anim_timer_id = GLib.timeout_add(25, _step_repl)
         else:
             self.status_text = f"Agent Removed Lines (Ln {target_line})"
             self.is_writing = False
