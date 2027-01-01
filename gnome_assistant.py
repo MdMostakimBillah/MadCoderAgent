@@ -182,6 +182,19 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
             if ctrl and shift and keyval in (Gdk.KEY_e, Gdk.KEY_E):
                 self.explorer_toggle_btn.set_active(not self.explorer_toggle_btn.get_active())
                 return True
+            if ctrl and keyval in (Gdk.KEY_o, Gdk.KEY_O):
+                tab = self._active_tab
+                buf = tab.term_buffer if tab else None
+                sections = list((getattr(buf, "_activity_sections", None) or {}).values()) if buf else []
+                live_secs = [s for s in sections if not s.header_start_mark.get_deleted()]
+                if live_secs:
+                    if shift:
+                        any_open = any(not s.collapsed for s in live_secs)
+                        for s in live_secs:
+                            TerminalRenderer.set_activity_collapsed(s, any_open)
+                    else:
+                        TerminalRenderer.toggle_activity_section(live_secs[-1])
+                    return True
             return False
         key_ctrl.connect("key-pressed", _on_key_pressed)
         self.add_controller(key_ctrl)
@@ -1984,11 +1997,11 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
             output_format="stream-json",
         )
 
-        activity = TerminalRenderer.begin_activity_section(
+        tracker = TerminalRenderer.begin_activity_tracker(
             tab.term_buffer,
             tab.term_view,
-            title=f"Agent · {self.engine.model_name}",
-            collapsed=True,
+            model_name=self.engine.model_name,
+            collapsed_default=True,
         )
 
         start_time = time.time()
@@ -2078,7 +2091,7 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
                     stream_state["footer"] = True
                     return
 
-                TerminalRenderer.finish_activity_section(activity, elapsed)
+                TerminalRenderer.finish_activity_tracker(tracker, elapsed)
                 TerminalRenderer.insert_response_block(
                     tab.term_buffer, tab.term_view, resp_text, elapsed
                 )
@@ -2169,14 +2182,18 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
 
                         if parsed.thinking:
                             elapsed = time.time() - start_time
+                            th_preview = " ".join(parsed.thinking.splitlines()[0].split())[:64]
                             GLib.idle_add(
-                                TerminalRenderer.append_activity_detail,
-                                activity,
-                                tab.term_buffer,
-                                tab.term_view,
+                                TerminalRenderer.add_activity_item_step,
+                                tracker,
+                                "thought",
+                                th_preview,
                                 lambda th=parsed.thinking, el=elapsed: TerminalRenderer.insert_thinking_block(
                                     tab.term_buffer, tab.term_view, th, el
                                 ),
+                                "Thought",
+                                elapsed,
+                                False,
                             )
                             if hasattr(tab, "pip_card") and tab.pip_card:
                                 GLib.idle_add(tab.pip_card.set_status, "Agent Thinking...")
@@ -2198,19 +2215,20 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
                                 c = clean_val(action.args.get("Content", ""))
                                 is_append = bool(action.args.get("Append", action.args.get("_is_append", False)))
                                 fp = action.file_path
+                                fn = os.path.basename(fp) or fp
                                 GLib.idle_add(self._reveal_code_area, tab)
                                 GLib.idle_add(
-                                    TerminalRenderer.append_activity_detail,
-                                    activity,
-                                    tab.term_buffer,
-                                    tab.term_view,
+                                    TerminalRenderer.add_activity_item_step,
+                                    tracker,
+                                    "wrote",
+                                    fn,
                                     lambda p=fp, body=c: TerminalRenderer.insert_code_write(
                                         tab.term_buffer, tab.term_view, p, body
                                     ),
+                                    "Wrote",
                                 )
                                 GLib.idle_add(tab.code_viewer.show_agent_writing, fp, c, is_append)
                                 if hasattr(tab, "pip_card") and tab.pip_card:
-                                    fn = os.path.basename(fp)
                                     status_msg = f"Adding Lines to {fn}" if is_append else f"Writing {fn}"
                                     GLib.idle_add(tab.pip_card.set_status, status_msg)
                             elif action.op_type == "editing":
@@ -2222,12 +2240,13 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
                                 )
                                 start_ln = action.args.get("_start_line")
                                 fp = action.file_path
+                                fn = os.path.basename(fp) or fp
                                 GLib.idle_add(self._reveal_code_area, tab)
                                 GLib.idle_add(
-                                    TerminalRenderer.append_activity_detail,
-                                    activity,
-                                    tab.term_buffer,
-                                    tab.term_view,
+                                    TerminalRenderer.add_activity_item_step,
+                                    tracker,
+                                    "edited",
+                                    fn,
                                     lambda p=fp, t=tgt, r=rpl, sl=start_ln, ep=edit_pairs: TerminalRenderer.insert_code_diff(
                                         tab.term_buffer,
                                         tab.term_view,
@@ -2237,10 +2256,10 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
                                         sl,
                                         ep or None,
                                     ),
+                                    "Edited",
                                 )
                                 GLib.idle_add(tab.code_viewer.show_agent_editing, fp, tgt, rpl, start_ln)
                                 if hasattr(tab, "pip_card") and tab.pip_card:
-                                    fn = os.path.basename(fp)
                                     ln_info = f" (Ln {start_ln})" if start_ln else ""
                                     GLib.idle_add(tab.pip_card.set_status, f"Updating {fn}{ln_info}")
                             elif action.op_type == "checking":
@@ -2250,40 +2269,45 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
                                 except Exception:
                                     start_ln = 1
                                 fp = action.file_path
+                                fn = os.path.basename(fp) or fp
                                 GLib.idle_add(
-                                    TerminalRenderer.append_activity_detail,
-                                    activity,
-                                    tab.term_buffer,
-                                    tab.term_view,
+                                    TerminalRenderer.add_activity_item_step,
+                                    tracker,
+                                    "explored",
+                                    fn,
                                     lambda p=fp, sl=start_ln: TerminalRenderer.insert_tool_line(
                                         tab.term_buffer, tab.term_view, f"Check File: {p} (Ln {sl})"
                                     ),
+                                    "Explored",
                                 )
                                 GLib.idle_add(tab.code_viewer.show_agent_checking, fp, "", start_ln)
                                 if hasattr(tab, "pip_card") and tab.pip_card:
-                                    fn = os.path.basename(fp)
                                     GLib.idle_add(tab.pip_card.set_status, f"Checking {fn} (Ln {start_ln})")
                             elif action.op_type == "updating":
                                 fp = action.file_path
+                                fn = os.path.basename(fp) or fp
                                 GLib.idle_add(
-                                    TerminalRenderer.append_activity_detail,
-                                    activity,
-                                    tab.term_buffer,
-                                    tab.term_view,
+                                    TerminalRenderer.add_activity_item_step,
+                                    tracker,
+                                    "edited",
+                                    fn,
                                     lambda p=fp: TerminalRenderer.insert_tool_line(
                                         tab.term_buffer, tab.term_view, f"Patch File: {p}"
                                     ),
+                                    "Edited",
                                 )
                             elif action.op_type == "command":
                                 cmd_line = clean_val(action.args.get("CommandLine", ""))
+                                cmd_short = " ".join(cmd_line.split())[:48]
                                 GLib.idle_add(
-                                    TerminalRenderer.append_activity_detail,
-                                    activity,
-                                    tab.term_buffer,
-                                    tab.term_view,
+                                    TerminalRenderer.add_activity_item_step,
+                                    tracker,
+                                    "ran",
+                                    cmd_short or "command",
                                     lambda c_str=cmd_line: TerminalRenderer.insert_tool_line(
                                         tab.term_buffer, tab.term_view, f"Run: $ {c_str}"
                                     ),
+                                    "Ran",
                                 )
                                 if hasattr(tab, "pip_card") and tab.pip_card:
                                     GLib.idle_add(tab.pip_card.set_status, f"Run: {cmd_line[:24]}")
@@ -2292,24 +2316,30 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
                                 sub_prompt = clean_val(action.args.get("Prompt", "")).splitlines()[0][:80] if action.args.get("Prompt") else ""
                                 msg_txt = f"Subagent ({sub_role}): {sub_prompt}" if sub_prompt else f"Subagent: {sub_role}"
                                 GLib.idle_add(
-                                    TerminalRenderer.append_activity_detail,
-                                    activity,
-                                    tab.term_buffer,
-                                    tab.term_view,
+                                    TerminalRenderer.add_activity_item_step,
+                                    tracker,
+                                    "tool",
+                                    sub_role,
                                     lambda mt=msg_txt: TerminalRenderer.insert_tool_line(
                                         tab.term_buffer, tab.term_view, mt
                                     ),
+                                    f"Subagent ({sub_role})",
+                                    None,
+                                    False,
                                 )
                             else:
                                 tname = action.name
                                 GLib.idle_add(
-                                    TerminalRenderer.append_activity_detail,
-                                    activity,
-                                    tab.term_buffer,
-                                    tab.term_view,
+                                    TerminalRenderer.add_activity_item_step,
+                                    tracker,
+                                    "tool",
+                                    tname,
                                     lambda tn=tname: TerminalRenderer.insert_tool_line(
                                         tab.term_buffer, tab.term_view, f"Tool: {tn}"
                                     ),
+                                    f"Tool: {tname}",
+                                    None,
+                                    False,
                                 )
                             summary_pieces.append(action.summary_text)
 
@@ -2320,33 +2350,21 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
                             else:
                                 out_preview = parsed.generic_output + "\n\n"
                             GLib.idle_add(
-                                TerminalRenderer.append_activity_detail,
-                                activity,
-                                tab.term_buffer,
-                                tab.term_view,
+                                TerminalRenderer.add_activity_output,
+                                tracker,
                                 lambda op=out_preview: TerminalRenderer.insert_text(
                                     tab.term_buffer, tab.term_view, op, "tool_out"
                                 ),
-                                count_step=False,
                             )
 
                         if parsed.final_response:
                             final_resp = parsed.final_response
                             if parsed.tool_actions:
-                                # Intermediate narration alongside tool calls — show as step status
-                                # without prematurely locking stream_state["full"].
-                                preview_note = parsed.final_response.splitlines()[0][:140]
-                                if preview_note:
-                                    GLib.idle_add(
-                                        TerminalRenderer.append_activity_detail,
-                                        activity,
-                                        tab.term_buffer,
-                                        tab.term_view,
-                                        lambda note=preview_note: TerminalRenderer.insert_tool_line(
-                                            tab.term_buffer, tab.term_view, f"Step: {note}"
-                                        ),
-                                        count_step=False,
-                                    )
+                                GLib.idle_add(
+                                    TerminalRenderer.add_activity_narration,
+                                    tracker,
+                                    parsed.final_response,
+                                )
                             elif not stream_state["full"] and proc.poll() is not None:
                                 elapsed = time.time() - start_time
                                 GLib.idle_add(render_final_response, final_resp, elapsed)
@@ -2412,7 +2430,7 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
                     and "not found" in err_low
                 ):
                     tab.conversation_id = None
-                    TerminalRenderer.finish_activity_section(activity, elapsed_total)
+                    TerminalRenderer.finish_activity_tracker(tracker, elapsed_total)
                     tab.is_busy = False
                     tab.active_process = None
                     tab.response_hdr_printed = False
@@ -2434,7 +2452,7 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
                     )
                     return
 
-                TerminalRenderer.finish_activity_section(activity, elapsed_total)
+                TerminalRenderer.finish_activity_tracker(tracker, elapsed_total)
                 tab.is_busy = False
                 tab.active_process = None
                 self._clear_active_instruction()

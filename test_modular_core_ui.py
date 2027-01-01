@@ -2702,23 +2702,95 @@ class TestWorkspaceLayout(unittest.TestCase):
         self.assertIn("Check File: app.py (Ln 1)", vis_reopened)
         self.assertIn("Run: $ pytest -q", vis_reopened)
 
-        # Restored transcript also defaults to collapsed so only final reply shows automatically
+        # Restored transcript renders per-action collapsible summaries (Thought, Explored, Ran, Edited)
         tb_restored = Gtk.TextBuffer()
         with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as tf:
             tf.write('{"type": "USER_INPUT", "content": "<USER_REQUEST>check app</USER_REQUEST>"}\n')
-            tf.write('{"type": "PLANNER_RESPONSE", "thinking": "hidden thought", "tool_calls": [{"name": "read_file", "args": {"Path": "app.py", "StartLine": 1}}]}\n')
+            tf.write(
+                '{"type": "PLANNER_RESPONSE", "thinking": "hidden thought", '
+                '"tool_calls": ['
+                '{"name": "read_file", "args": {"Path": "app.py", "StartLine": 1}},'
+                '{"name": "read_file", "args": {"Path": "css.py", "StartLine": 5}},'
+                '{"name": "run_command", "args": {"CommandLine": "pytest -q"}}'
+                ']}\n'
+            )
+            tf.write('{"type": "GENERIC", "content": "12 passed in 0.4s"}\n')
             tf.write('{"type": "PLANNER_RESPONSE", "content": "Only final output visible"}\n')
             tpath = tf.name
         try:
             TerminalRenderer.render_transcript(tb_restored, None, tpath, "conv-collapsed-1", "check app")
             vis_restored = tb_restored.get_text(tb_restored.get_start_iter(), tb_restored.get_end_iter(), False)
             self.assertIn("Only final output visible", vis_restored)
-            self.assertIn("Show details", vis_restored)
-            self.assertNotIn("hidden thought", vis_restored)
+            self.assertIn("Thought", vis_restored)
+            self.assertIn("Explored 2 files (app.py, css.py)", vis_restored)
+            self.assertIn("Bash(pytest -q)", vis_restored)
             self.assertNotIn("Check File: app.py", vis_restored)
+            self.assertNotIn("12 passed in 0.4s", vis_restored)
+
+            # Expanding ONLY the Ran item reveals its command + output without expanding Explored or Thought
+            sections = list(tb_restored._activity_sections.values())
+            ran_sec = [s for s in sections if s.category == "ran"][0]
+            TerminalRenderer.set_activity_collapsed(ran_sec, False)
+            vis_ran_open = tb_restored.get_text(tb_restored.get_start_iter(), tb_restored.get_end_iter(), False)
+            self.assertIn("Run: $ pytest -q", vis_ran_open)
+            self.assertIn("12 passed in 0.4s", vis_ran_open)
+            self.assertIn("End of 1 item", vis_ran_open)
+            self.assertNotIn("Check File: app.py", vis_ran_open)
         finally:
             if os.path.exists(tpath):
                 os.remove(tpath)
+
+    def test_activity_tracker_separate_category_items(self):
+        try:
+            import gi
+            gi.require_version("Gtk", "4.0")
+            from gi.repository import Gtk
+        except (ImportError, ModuleNotFoundError):
+            self.skipTest("PyGObject (gi) not installed")
+        from ui.terminal_renderer import TerminalRenderer
+
+        tb = Gtk.TextBuffer()
+        tv = Gtk.TextView.new_with_buffer(tb)
+        TerminalRenderer.setup_tags(tb)
+
+        tr = TerminalRenderer.begin_activity_tracker(tb, tv, model_name="Gemini", collapsed_default=True)
+        self.assertIn("Working (Gemini)", tb.get_text(tb.get_start_iter(), tb.get_end_iter(), False))
+
+        TerminalRenderer.add_activity_item_step(
+            tr, "ran", "ls -la",
+            lambda: TerminalRenderer.insert_tool_line(tb, tv, "Run: $ ls -la"),
+            title="Ran",
+        )
+        TerminalRenderer.add_activity_item_step(
+            tr, "ran", "pytest",
+            lambda: TerminalRenderer.insert_tool_line(tb, tv, "Run: $ pytest"),
+            title="Ran",
+        )
+        TerminalRenderer.add_activity_item_step(
+            tr, "explored", "ui/css.py",
+            lambda: TerminalRenderer.insert_tool_line(tb, tv, "Check File: ui/css.py (Ln 1)"),
+            title="Explored",
+        )
+        TerminalRenderer.add_activity_item_step(
+            tr, "edited", "gnome_assistant.py",
+            lambda: TerminalRenderer.insert_tool_line(tb, tv, "Edit: gnome_assistant.py"),
+            title="Edited",
+        )
+        TerminalRenderer.finish_activity_tracker(tr, elapsed=2.0)
+
+        vis = tb.get_text(tb.get_start_iter(), tb.get_end_iter(), False)
+        self.assertNotIn("Working (Gemini)", vis)
+        self.assertIn("Ran 2 commands (ls -la, pytest)", vis)
+        self.assertIn("Explored ui/css.py", vis)
+        self.assertIn("Edited gnome_assistant.py", vis)
+        self.assertNotIn("Check File: ui/css.py (Ln 1)", vis)
+
+        # Expanding Explored shows only Explored details
+        explored_sec = [s for s in tr.items if s.category == "explored"][0]
+        TerminalRenderer.toggle_activity_section(explored_sec)
+        vis2 = tb.get_text(tb.get_start_iter(), tb.get_end_iter(), False)
+        self.assertIn("Check File: ui/css.py (Ln 1)", vis2)
+        self.assertNotIn("Run: $ ls -la", vis2)
 
 
 if __name__ == "__main__":

@@ -14,7 +14,7 @@ import json
 import os
 import re
 import socket
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -41,11 +41,28 @@ class ActivitySection:
     details_end_mark: Gtk.TextMark
     footer_start_mark: Gtk.TextMark
     footer_end_mark: Gtk.TextMark
+    category: str = "activity"
+    entries: List[str] = field(default_factory=list)
     collapsed: bool = False
     is_running: bool = True
     step_count: int = 0
     elapsed: Optional[float] = None
     view: Optional[Gtk.TextView] = None
+
+
+@dataclass
+class ActivityTracker:
+    """Groups consecutive agent actions into separate per-action collapsible terminal items."""
+    buffer: Gtk.TextBuffer
+    view: Optional[Gtk.TextView]
+    insert_mark: Gtk.TextMark
+    model_name: str = ""
+    collapsed_default: bool = True
+    placeholder_start: Optional[Gtk.TextMark] = None
+    placeholder_end: Optional[Gtk.TextMark] = None
+    current_item: Optional[ActivitySection] = None
+    items: List[ActivitySection] = field(default_factory=list)
+    finished: bool = False
 
 
 class TerminalRenderer:
@@ -167,25 +184,45 @@ class TerminalRenderer:
             "justification": Gtk.Justification.CENTER,
         },
         # Agent reasoning, tool activity and reply blocks — clean, modern, professional
+        "act_dot_thought": {
+            "foreground": "#a78bfa",
+            "weight": Pango.Weight.BOLD,
+        },
+        "act_dot_ran": {
+            "foreground": "#34d399",
+            "weight": Pango.Weight.BOLD,
+        },
+        "act_dot_explored": {
+            "foreground": "#38bdf8",
+            "weight": Pango.Weight.BOLD,
+        },
+        "act_dot_edited": {
+            "foreground": "#f59e0b",
+            "weight": Pango.Weight.BOLD,
+        },
+        "act_dot_wrote": {
+            "foreground": "#10b981",
+            "weight": Pango.Weight.BOLD,
+        },
+        "act_dot_tool": {
+            "foreground": "#79b7ee",
+            "weight": Pango.Weight.BOLD,
+        },
         "act_hdr_chev": {
             "foreground": "#79b7ee",
             "weight": Pango.Weight.BOLD,
-            "paragraph-background": "#18181b",
         },
         "act_hdr_title": {
-            "foreground": "#cbd5e1",
+            "foreground": "#e2e8f0",
             "weight": Pango.Weight.BOLD,
-            "paragraph-background": "#18181b",
         },
         "act_hdr_meta": {
             "foreground": "#94a3b8",
-            "paragraph-background": "#18181b",
         },
         "act_hdr_pill": {
             "foreground": "#79b7ee",
-            "background": "#232834",
+            "background": "#1d222c",
             "weight": Pango.Weight.BOLD,
-            "paragraph-background": "#18181b",
         },
         "thinking_hdr": {"foreground": "#a78bfa", "weight": Pango.Weight.BOLD},
         "thinking": {"foreground": "#cbd5e1", "style": Pango.Style.ITALIC},
@@ -566,18 +603,40 @@ class TerminalRenderer:
         view.add_controller(motion)
 
     @classmethod
+    def _format_entry_preview(cls, entries: List[str], max_items: int = 3, max_chars: int = 68) -> str:
+        """Formats a compact deduplicated summary list like 'css.py, terminal_renderer.py, +1'."""
+        uniq: List[str] = []
+        for e in entries:
+            s = (e or "").strip()
+            if s and s not in uniq:
+                uniq.append(s)
+        if not uniq:
+            return ""
+        shown = uniq[:max_items]
+        extra = len(uniq) - len(shown)
+        txt = ", ".join(shown)
+        if extra > 0:
+            txt += f", +{extra}"
+        if len(txt) > max_chars:
+            txt = txt[: max_chars - 1].rstrip() + "…"
+        return txt
+
+    @classmethod
     def begin_activity_section(
         cls,
         buffer: Gtk.TextBuffer,
         view: Optional[Gtk.TextView],
         title: str = "Agent Activity",
         collapsed: bool = False,
+        category: str = "activity",
+        insert_at_mark: Optional[Gtk.TextMark] = None,
     ) -> ActivitySection:
-        """Creates a collapsible line-by-line agent activity & history section in the buffer."""
+        """Creates a collapsible line-by-line agent activity & history item in the buffer."""
         cls.setup_tags(buffer)
         if view:
             cls.ensure_activity_handlers_attached(view)
-        cls._ensure_blank_line(buffer, view, "system")
+        if insert_at_mark is None:
+            cls._ensure_blank_line(buffer, view, "system")
 
         sid = getattr(buffer, "_next_activity_id", 0) + 1
         buffer._next_activity_id = sid
@@ -595,16 +654,24 @@ class TerminalRenderer:
             tt.add(details_tag)
         details_tag.set_property("invisible", bool(collapsed))
 
-        header_start_mark = buffer.create_mark(None, buffer.get_end_iter(), True)
-        header_end_mark = buffer.create_mark(None, buffer.get_end_iter(), True)
-        buffer.insert(buffer.get_end_iter(), "\n")
+        base_it = (
+            buffer.get_iter_at_mark(insert_at_mark)
+            if (insert_at_mark is not None and not insert_at_mark.get_deleted())
+            else buffer.get_end_iter()
+        )
+        tmp_ins = buffer.create_mark(None, base_it, False)
 
-        details_start_mark = buffer.create_mark(None, buffer.get_end_iter(), True)
-        details_end_mark = buffer.create_mark(None, buffer.get_end_iter(), True)
-        footer_start_mark = buffer.create_mark(None, buffer.get_end_iter(), True)
-        footer_end_mark = buffer.create_mark(None, buffer.get_end_iter(), True)
-        # Keep one blank separator outside footer_end_mark so collapsed state stays cleanly spaced
-        buffer.insert(buffer.get_end_iter(), "\n")
+        header_start_mark = buffer.create_mark(None, buffer.get_iter_at_mark(tmp_ins), True)
+        header_end_mark = buffer.create_mark(None, buffer.get_iter_at_mark(tmp_ins), True)
+        details_start_mark = buffer.create_mark(None, buffer.get_iter_at_mark(tmp_ins), True)
+        details_end_mark = buffer.create_mark(None, buffer.get_iter_at_mark(tmp_ins), True)
+        footer_start_mark = buffer.create_mark(None, buffer.get_iter_at_mark(tmp_ins), True)
+        footer_end_mark = buffer.create_mark(None, buffer.get_iter_at_mark(tmp_ins), True)
+        # Outer newline separates this item cleanly from any following item or response
+        buffer.insert(buffer.get_iter_at_mark(tmp_ins), "\n")
+        if insert_at_mark is not None and not insert_at_mark.get_deleted():
+            buffer.move_mark(insert_at_mark, buffer.get_iter_at_mark(tmp_ins))
+        buffer.delete_mark(tmp_ins)
 
         section = ActivitySection(
             section_id=sid,
@@ -618,6 +685,8 @@ class TerminalRenderer:
             details_end_mark=details_end_mark,
             footer_start_mark=footer_start_mark,
             footer_end_mark=footer_end_mark,
+            category=category,
+            entries=[],
             collapsed=bool(collapsed),
             is_running=True,
             step_count=0,
@@ -636,7 +705,7 @@ class TerminalRenderer:
 
     @classmethod
     def _render_activity_footer(cls, section: ActivitySection) -> None:
-        """Renders or clears the bottom [Hide details] footer bar of an expanded ActivitySection."""
+        """Renders or clears the bottom [Hide] footer bar of an expanded ActivitySection."""
         buf = section.buffer
         if not buf or section.footer_start_mark.get_deleted() or section.footer_end_mark.get_deleted():
             return
@@ -666,14 +735,14 @@ class TerminalRenderer:
 
         n = section.step_count
         _put("▴ ", "act_hdr_chev")
-        _put(f"End of {n} step{'s' if n != 1 else ''}", "act_hdr_meta")
+        unit = "step" if section.category == "activity" else "item"
+        _put(f"End of {n} {unit}{'s' if n != 1 else ''}", "act_hdr_meta")
         if section.is_running:
             _put(" · Working…", "act_hdr_meta")
         elif section.elapsed is not None:
             _put(f" · {section.elapsed:.1f}s", "act_hdr_meta")
         _put("  ", "act_hdr_meta")
-        _put(" Hide details ", "act_hdr_pill")
-        _put("\n", "act_hdr_meta")
+        _put(" Hide details " if section.category == "activity" else " Hide ", "act_hdr_pill")
 
         buf.move_mark(section.footer_end_mark, buf.get_iter_at_mark(tmp_fe))
         buf.delete_mark(tmp_fe)
@@ -687,6 +756,12 @@ class TerminalRenderer:
 
         hs = buf.get_iter_at_mark(section.header_start_mark)
         he = buf.get_iter_at_mark(section.header_end_mark)
+        details_was_empty = (
+            not section.details_start_mark.get_deleted()
+            and not section.details_end_mark.get_deleted()
+            and buf.get_iter_at_mark(section.details_start_mark).get_offset()
+            == buf.get_iter_at_mark(section.details_end_mark).get_offset()
+        )
         buf.delete(hs, he)
 
         tmp_he = buf.create_mark(None, buf.get_iter_at_mark(section.header_start_mark), False)
@@ -702,28 +777,92 @@ class TerminalRenderer:
             else:
                 buf.insert_with_tags(it, text, section.header_tag)
 
-        if not section.is_running and section.step_count == 0:
-            _put("· ", "act_hdr_meta")
-            _put(section.title, "act_hdr_title")
-            if section.elapsed is not None:
-                _put(f" · {section.elapsed:.1f}s", "act_hdr_meta")
+        cat = section.category
+        if cat == "activity":
+            if not section.is_running and section.step_count == 0:
+                _put("· ", "act_hdr_meta")
+                _put(section.title, "act_hdr_title")
+                if section.elapsed is not None:
+                    _put(f" · {section.elapsed:.1f}s", "act_hdr_meta")
+            else:
+                chev = "▸ " if section.collapsed else "▾ "
+                _put(chev, "act_hdr_chev")
+                _put(section.title, "act_hdr_title")
+                n = section.step_count
+                meta_bits = []
+                if n > 0 or not section.is_running:
+                    meta_bits.append(f"{n} step{'s' if n != 1 else ''}")
+                if section.is_running:
+                    meta_bits.append("Working…")
+                elif section.elapsed is not None:
+                    meta_bits.append(f"{section.elapsed:.1f}s")
+                _put(" · " + " · ".join(meta_bits), "act_hdr_meta")
+                _put("  ", "act_hdr_meta")
+                _put(" Show details " if section.collapsed else " Hide details ", "act_hdr_pill")
         else:
-            chev = "▸ " if section.collapsed else "▾ "
-            _put(chev, "act_hdr_chev")
-            _put(section.title, "act_hdr_title")
-            n = section.step_count
-            meta_bits = []
-            if n > 0 or not section.is_running:
-                meta_bits.append(f"{n} step{'s' if n != 1 else ''}")
-            if section.is_running:
-                meta_bits.append("Working…")
-            elif section.elapsed is not None:
-                meta_bits.append(f"{section.elapsed:.1f}s")
-            _put(" · " + " · ".join(meta_bits), "act_hdr_meta")
-            _put("  ", "act_hdr_meta")
-            _put(" Show details " if section.collapsed else " Hide details ", "act_hdr_pill")
+            dot_tag = f"act_dot_{cat}" if tt.lookup(f"act_dot_{cat}") is not None else "act_hdr_chev"
+            dot_char = "○ " if cat == "thought" else "● "
+            _put(dot_char if section.collapsed else "▾ ", dot_tag if section.collapsed else "act_hdr_chev")
+            n = max(len(section.entries), section.step_count)
+            preview = cls._format_entry_preview(section.entries)
 
-        buf.move_mark(section.header_end_mark, buf.get_iter_at_mark(tmp_he))
+            if cat == "thought":
+                _put("Thought", "act_hdr_title")
+                if section.elapsed is not None:
+                    _put(f" ({section.elapsed:.1f}s)", "act_hdr_meta")
+                if preview:
+                    _put(f" — {preview}", "act_hdr_meta")
+            elif cat == "ran":
+                if n <= 1 and preview:
+                    _put("Bash", "act_hdr_title")
+                    _put(f"({preview})", "act_hdr_meta")
+                else:
+                    _put(f"Ran {n} command{'s' if n != 1 else ''}", "act_hdr_title")
+                    if preview:
+                        _put(f" ({preview})", "act_hdr_meta")
+            elif cat == "explored":
+                if n <= 1 and preview:
+                    _put("Explored ", "act_hdr_title")
+                    _put(preview, "act_hdr_meta")
+                else:
+                    _put(f"Explored {n} file{'s' if n != 1 else ''}", "act_hdr_title")
+                    if preview:
+                        _put(f" ({preview})", "act_hdr_meta")
+            elif cat == "edited":
+                if n <= 1 and preview:
+                    _put("Edited ", "act_hdr_title")
+                    _put(preview, "act_hdr_meta")
+                else:
+                    _put(f"Edited {n} file{'s' if n != 1 else ''}", "act_hdr_title")
+                    if preview:
+                        _put(f" ({preview})", "act_hdr_meta")
+            elif cat == "wrote":
+                if n <= 1 and preview:
+                    _put("Wrote ", "act_hdr_title")
+                    _put(preview, "act_hdr_meta")
+                else:
+                    _put(f"Wrote {n} file{'s' if n != 1 else ''}", "act_hdr_title")
+                    if preview:
+                        _put(f" ({preview})", "act_hdr_meta")
+            else:
+                _put(section.title, "act_hdr_title")
+                if preview:
+                    _put(f" ({preview})", "act_hdr_meta")
+
+            _put("  ", "act_hdr_meta")
+            _put(" Show " if section.collapsed else " Hide ", "act_hdr_pill")
+
+        new_he = buf.get_iter_at_mark(tmp_he)
+        buf.move_mark(section.header_end_mark, new_he)
+        if not section.details_start_mark.get_deleted():
+            buf.move_mark(section.details_start_mark, new_he)
+        if details_was_empty:
+            if not section.details_end_mark.get_deleted():
+                buf.move_mark(section.details_end_mark, new_he)
+            if not section.footer_start_mark.get_deleted():
+                buf.move_mark(section.footer_start_mark, new_he)
+            if not section.footer_end_mark.get_deleted():
+                buf.move_mark(section.footer_end_mark, new_he)
         buf.delete_mark(tmp_he)
 
     @classmethod
@@ -734,6 +873,7 @@ class TerminalRenderer:
         view: Optional[Gtk.TextView],
         render_fn: Callable[[], None],
         count_step: bool = True,
+        entry_label: Optional[str] = None,
     ) -> None:
         """
         Appends a line-by-line detail block inside `section`.
@@ -751,6 +891,10 @@ class TerminalRenderer:
             if fs.get_offset() != fe.get_offset():
                 buffer.delete(fs, fe)
 
+        is_first_detail = (
+            buffer.get_iter_at_mark(section.details_start_mark).get_offset()
+            == buffer.get_iter_at_mark(section.details_end_mark).get_offset()
+        )
         ins_it = buffer.get_iter_at_mark(section.details_end_mark)
         tmp_start = buffer.create_mark(None, ins_it, True)
         tmp_end = buffer.create_mark(None, ins_it, False)
@@ -760,7 +904,13 @@ class TerminalRenderer:
         buffer._active_insert_mark = tmp_end
         buffer._suppress_autoscroll = bool(section.collapsed)
         try:
+            if is_first_detail:
+                buffer.insert(buffer.get_iter_at_mark(tmp_end), "\n")
             render_fn()
+            end_chk = buffer.get_iter_at_mark(tmp_end)
+            p_chk = end_chk.copy()
+            if not p_chk.backward_char() or buffer.get_text(p_chk, end_chk, True) != "\n":
+                buffer.insert(end_chk, "\n")
         finally:
             buffer._active_insert_mark = prev_mark
             buffer._suppress_autoscroll = prev_suppress
@@ -776,6 +926,8 @@ class TerminalRenderer:
         buffer.delete_mark(tmp_start)
         buffer.delete_mark(tmp_end)
 
+        if entry_label:
+            section.entries.append(entry_label)
         if count_step:
             section.step_count += 1
         cls._render_activity_header(section)
@@ -783,6 +935,194 @@ class TerminalRenderer:
 
         if view and not section.collapsed:
             cls.scroll_to_bottom(view, buffer)
+
+    @classmethod
+    def begin_activity_tracker(
+        cls,
+        buffer: Gtk.TextBuffer,
+        view: Optional[Gtk.TextView],
+        model_name: str = "",
+        collapsed_default: bool = True,
+        show_placeholder: bool = True,
+    ) -> ActivityTracker:
+        """Starts an ActivityTracker that renders per-action collapsible items (Thought, Explored, Ran, Edited, Wrote)."""
+        cls.setup_tags(buffer)
+        if view:
+            cls.ensure_activity_handlers_attached(view)
+        cls._ensure_blank_line(buffer, view, "system")
+
+        insert_mark = buffer.create_mark(None, buffer.get_end_iter(), True)
+        p_start = None
+        p_end = None
+        if show_placeholder:
+            p_start = buffer.create_mark(None, buffer.get_iter_at_mark(insert_mark), True)
+            tmp_p = buffer.create_mark(None, buffer.get_iter_at_mark(insert_mark), False)
+            tt = buffer.get_tag_table()
+            dot_t = tt.lookup("act_dot_thought")
+            meta_t = tt.lookup("act_hdr_meta")
+            label = f"Working ({model_name})…\n" if model_name else "Working…\n"
+            if dot_t:
+                buffer.insert_with_tags(buffer.get_iter_at_mark(tmp_p), "○ ", dot_t)
+            else:
+                buffer.insert(buffer.get_iter_at_mark(tmp_p), "○ ")
+            if meta_t:
+                buffer.insert_with_tags(buffer.get_iter_at_mark(tmp_p), label, meta_t)
+            else:
+                buffer.insert(buffer.get_iter_at_mark(tmp_p), label)
+            p_end = buffer.create_mark(None, buffer.get_iter_at_mark(tmp_p), True)
+            buffer.move_mark(insert_mark, buffer.get_iter_at_mark(tmp_p))
+            buffer.delete_mark(tmp_p)
+            if view:
+                cls.scroll_to_bottom(view, buffer)
+
+        return ActivityTracker(
+            buffer=buffer,
+            view=view,
+            insert_mark=insert_mark,
+            model_name=model_name,
+            collapsed_default=bool(collapsed_default),
+            placeholder_start=p_start,
+            placeholder_end=p_end,
+        )
+
+    @classmethod
+    def _clear_tracker_placeholder(cls, tracker: Optional[ActivityTracker]) -> None:
+        if not tracker:
+            return
+        if tracker.placeholder_start and tracker.placeholder_end:
+            if not tracker.placeholder_start.get_deleted() and not tracker.placeholder_end.get_deleted():
+                ps = tracker.buffer.get_iter_at_mark(tracker.placeholder_start)
+                pe = tracker.buffer.get_iter_at_mark(tracker.placeholder_end)
+                if ps.get_offset() != pe.get_offset():
+                    tracker.buffer.delete(ps, pe)
+            try:
+                tracker.buffer.delete_mark(tracker.placeholder_start)
+                tracker.buffer.delete_mark(tracker.placeholder_end)
+            except Exception:
+                pass
+        tracker.placeholder_start = None
+        tracker.placeholder_end = None
+
+    @classmethod
+    def add_activity_item_step(
+        cls,
+        tracker: Optional[ActivityTracker],
+        category: str,
+        entry_label: str,
+        render_fn: Callable[[], None],
+        title: str = "",
+        elapsed: Optional[float] = None,
+        merge: bool = True,
+    ) -> Optional[ActivitySection]:
+        """Adds a step into a per-category collapsible item, grouping consecutive same-type steps."""
+        if tracker is None or tracker.insert_mark.get_deleted():
+            render_fn()
+            return None
+
+        cls._clear_tracker_placeholder(tracker)
+        buf = tracker.buffer
+        view = tracker.view
+
+        can_merge = (
+            merge
+            and tracker.current_item is not None
+            and tracker.current_item.category == category
+            and not tracker.current_item.header_start_mark.get_deleted()
+            and not tracker.current_item.details_end_mark.get_deleted()
+        )
+        if can_merge:
+            sec = tracker.current_item
+            if elapsed is not None:
+                sec.elapsed = elapsed
+            cls.append_activity_detail(sec, buf, view, render_fn, count_step=True, entry_label=entry_label)
+            return sec
+
+        if tracker.current_item is not None:
+            cls.finish_activity_section(tracker.current_item)
+            tracker.current_item = None
+
+        sec = cls.begin_activity_section(
+            buf,
+            view,
+            title=title or category.capitalize(),
+            collapsed=tracker.collapsed_default,
+            category=category,
+            insert_at_mark=tracker.insert_mark,
+        )
+        sec.elapsed = elapsed
+        tracker.items.append(sec)
+        tracker.current_item = sec
+        cls.append_activity_detail(sec, buf, view, render_fn, count_step=True, entry_label=entry_label)
+        return sec
+
+    @classmethod
+    def add_activity_output(
+        cls,
+        tracker: Optional[ActivityTracker],
+        render_fn: Callable[[], None],
+    ) -> None:
+        """Attaches command/tool output inside the active 'ran' item (or creates one)."""
+        if tracker is None or tracker.insert_mark.get_deleted():
+            render_fn()
+            return
+        cls._clear_tracker_placeholder(tracker)
+        if (
+            tracker.current_item is not None
+            and tracker.current_item.category == "ran"
+            and not tracker.current_item.details_end_mark.get_deleted()
+        ):
+            cls.append_activity_detail(
+                tracker.current_item, tracker.buffer, tracker.view, render_fn, count_step=False
+            )
+            return
+        cls.add_activity_item_step(
+            tracker, "ran", "output", render_fn, title="Command output", merge=False
+        )
+
+    @classmethod
+    def add_activity_narration(
+        cls,
+        tracker: Optional[ActivityTracker],
+        text: str,
+    ) -> None:
+        """Inserts visible intermediate agent narration between collapsible action items."""
+        clean = (text or "").strip()
+        if not clean:
+            return
+        if tracker is None or tracker.insert_mark.get_deleted():
+            return
+        cls._clear_tracker_placeholder(tracker)
+        if tracker.current_item is not None:
+            cls.finish_activity_section(tracker.current_item)
+            tracker.current_item = None
+        buf = tracker.buffer
+        tmp = buf.create_mark(None, buf.get_iter_at_mark(tracker.insert_mark), False)
+        prev_mark = getattr(buf, "_active_insert_mark", None)
+        buf._active_insert_mark = tmp
+        try:
+            cls.insert_text(buf, tracker.view, f"\n{clean}\n\n", "reply_text")
+        finally:
+            buf._active_insert_mark = prev_mark
+        buf.move_mark(tracker.insert_mark, buf.get_iter_at_mark(tmp))
+        buf.delete_mark(tmp)
+
+    @classmethod
+    def finish_activity_tracker(
+        cls,
+        tracker: Optional[ActivityTracker],
+        elapsed: Optional[float] = None,
+    ) -> None:
+        """Completes any open tracker item and cleans up its placeholder."""
+        if not tracker or tracker.finished:
+            return
+        tracker.finished = True
+        cls._clear_tracker_placeholder(tracker)
+        if tracker.current_item is not None:
+            cls.finish_activity_section(tracker.current_item, elapsed=elapsed)
+            tracker.current_item = None
+        for sec in tracker.items:
+            if sec.is_running:
+                cls.finish_activity_section(sec)
 
     @classmethod
     def _notify_activity_visibility_changed(cls, buffer: Gtk.TextBuffer) -> None:
@@ -2234,7 +2574,7 @@ class TerminalRenderer:
         cls.insert_text(buffer, view, "\n" + cls._rule() + "\n", "diff_chunk_hdr")
 
         has_content = False
-        active_activity: Optional[ActivitySection] = None
+        tracker: Optional[ActivityTracker] = None
         try:
             with open(transcript_path, "r", encoding="utf-8") as f:
                 for line in f:
@@ -2250,9 +2590,9 @@ class TerminalRenderer:
 
                     # 1. User Input Turn
                     if step_type == "USER_INPUT":
-                        if active_activity is not None:
-                            cls.finish_activity_section(active_activity)
-                            active_activity = None
+                        if tracker is not None:
+                            cls.finish_activity_tracker(tracker)
+                            tracker = None
                         content = step_dict.get("content", "")
                         if "<USER_REQUEST>" in content:
                             content = content.split("<USER_REQUEST>")[1].split("</USER_REQUEST>")[0]
@@ -2268,18 +2608,21 @@ class TerminalRenderer:
                         tool_calls = step_dict.get("tool_calls", [])
                         resp = cls.clean_text(step_dict.get("content", "")).strip()
 
-                        if (thinking or tool_calls) and active_activity is None:
-                            active_activity = cls.begin_activity_section(
-                                buffer, view, title="Agent Activity", collapsed=True
+                        if (thinking or tool_calls) and tracker is None:
+                            tracker = cls.begin_activity_tracker(
+                                buffer, view, collapsed_default=True, show_placeholder=False
                             )
 
                         # Agent Thinking
                         if thinking:
-                            cls.append_activity_detail(
-                                active_activity,
-                                buffer,
-                                view,
+                            th_preview = " ".join(thinking.splitlines()[0].split())[:64]
+                            cls.add_activity_item_step(
+                                tracker,
+                                "thought",
+                                th_preview,
                                 lambda th=thinking: cls.insert_thinking_block(buffer, view, th),
+                                title="Thought",
+                                merge=False,
                             )
                             has_content = True
 
@@ -2297,11 +2640,13 @@ class TerminalRenderer:
                                             c = f_disk.read(200000)
                                     except Exception:
                                         pass
-                                cls.append_activity_detail(
-                                    active_activity,
-                                    buffer,
-                                    view,
+                                fn = os.path.basename(path) or path
+                                cls.add_activity_item_step(
+                                    tracker,
+                                    "wrote",
+                                    fn,
                                     lambda p=path, body=c: cls.insert_code_write(buffer, view, p, body),
+                                    title="Wrote",
                                 )
                             elif name == "edit_file":
                                 from core.runner import extract_edit_pairs
@@ -2309,56 +2654,56 @@ class TerminalRenderer:
                                 edit_pairs = extract_edit_pairs(args)
                                 tgt, rpl = edit_pairs[0] if edit_pairs else ("", "")
                                 start_ln = args.get("_start_line")
-                                cls.append_activity_detail(
-                                    active_activity,
-                                    buffer,
-                                    view,
+                                fn = os.path.basename(path) or path
+                                cls.add_activity_item_step(
+                                    tracker,
+                                    "edited",
+                                    fn,
                                     lambda p=path, t=tgt, r=rpl, sl=start_ln, ep=edit_pairs: cls.insert_code_diff(
                                         buffer, view, p, t, r, sl, edits=ep or None
                                     ),
+                                    title="Edited",
                                 )
                             elif name == "read_file":
                                 path = cls.clean_text(args.get("Path", "file"))
                                 start_ln = cls.clean_text(args.get("StartLine", 1))
-                                cls.append_activity_detail(
-                                    active_activity,
-                                    buffer,
-                                    view,
+                                fn = os.path.basename(path) or path
+                                cls.add_activity_item_step(
+                                    tracker,
+                                    "explored",
+                                    fn,
                                     lambda p=path, sl=start_ln: cls.insert_tool_line(buffer, view, f"Check File: {p} (Ln {sl})"),
+                                    title="Explored",
                                 )
                             elif name == "run_command":
                                 cmd = cls.clean_text(args.get("CommandLine", ""))
-                                cls.append_activity_detail(
-                                    active_activity,
-                                    buffer,
-                                    view,
+                                cmd_short = " ".join(cmd.split())[:48]
+                                cls.add_activity_item_step(
+                                    tracker,
+                                    "ran",
+                                    cmd_short or "command",
                                     lambda c_str=cmd: cls.insert_tool_line(buffer, view, f"Run: $ {c_str}"),
+                                    title="Ran",
                                 )
                             else:
-                                cls.append_activity_detail(
-                                    active_activity,
-                                    buffer,
-                                    view,
+                                cls.add_activity_item_step(
+                                    tracker,
+                                    "tool",
+                                    name,
                                     lambda n=name: cls.insert_tool_line(buffer, view, f"Tool: {n}"),
+                                    title=name,
+                                    merge=False,
                                 )
                             has_content = True
 
                         # Agent Final Response (or intermediate narration if tool_calls present)
                         if resp:
-                            if tool_calls and active_activity is not None:
-                                preview_note = resp.splitlines()[0][:140]
-                                if preview_note:
-                                    cls.append_activity_detail(
-                                        active_activity,
-                                        buffer,
-                                        view,
-                                        lambda note=preview_note: cls.insert_tool_line(buffer, view, f"Step: {note}"),
-                                        count_step=False,
-                                    )
+                            if tool_calls and tracker is not None:
+                                cls.add_activity_narration(tracker, resp)
                             else:
-                                if active_activity is not None:
-                                    cls.finish_activity_section(active_activity)
-                                    active_activity = None
+                                if tracker is not None:
+                                    cls.finish_activity_tracker(tracker)
+                                    tracker = None
                                 cls.insert_response_block(buffer, view, resp)
                             has_content = True
 
@@ -2371,25 +2716,22 @@ class TerminalRenderer:
                                 preview = "\n".join(lines[:20]) + f"\n... ({len(lines) - 20} more output lines) ...\n\n"
                             else:
                                 preview = out + "\n\n"
-                            if active_activity is None:
-                                active_activity = cls.begin_activity_section(
-                                    buffer, view, title="Agent Activity", collapsed=True
+                            if tracker is None:
+                                tracker = cls.begin_activity_tracker(
+                                    buffer, view, collapsed_default=True, show_placeholder=False
                                 )
-                            cls.append_activity_detail(
-                                active_activity,
-                                buffer,
-                                view,
+                            cls.add_activity_output(
+                                tracker,
                                 lambda p=preview: cls.insert_text(buffer, view, p, "tool_out"),
-                                count_step=False,
                             )
                             has_content = True
 
         except Exception as exc:
             cls.insert_text(buffer, view, f"[Error] Error parsing conversation log: {exc}\n\n", "stderr")
         finally:
-            if active_activity is not None:
-                cls.finish_activity_section(active_activity)
-                active_activity = None
+            if tracker is not None:
+                cls.finish_activity_tracker(tracker)
+                tracker = None
 
         if not has_content:
             cls.insert_text(buffer, view, "[Info] No message history recorded in this session transcript.\n\n", "banner_center_hint")
