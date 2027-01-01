@@ -2646,7 +2646,7 @@ class TestWorkspaceLayout(unittest.TestCase):
         TerminalRenderer.setup_tags(tb)
 
         sec = TerminalRenderer.begin_activity_section(
-            tb, tv, title="Agent · Test Model", collapsed=False
+            tb, tv, title="Agent · Test Model", collapsed=True
         )
         TerminalRenderer.append_activity_detail(
             sec, tb, tv,
@@ -2658,17 +2658,27 @@ class TestWorkspaceLayout(unittest.TestCase):
         )
         TerminalRenderer.insert_response_block(tb, tv, "Final answer stays visible.")
 
-        # Expanded: user sees all history line by line
+        # Default collapsed: only summary + final output show automatically
+        vis_default = tb.get_text(tb.get_start_iter(), tb.get_end_iter(), False)
+        self.assertIn("Show details", vis_default)
+        self.assertNotIn("Inspecting files line by line", vis_default)
+        self.assertNotIn("Check File: app.py (Ln 1)", vis_default)
+        self.assertIn("Final answer stays visible.", vis_default)
+
+        # Expand: user sees all history line by line + bottom Hide details footer
+        TerminalRenderer.set_activity_collapsed(sec, False)
         vis_open = tb.get_text(tb.get_start_iter(), tb.get_end_iter(), False)
         self.assertIn("Hide details", vis_open)
+        self.assertIn("End of 2 steps", vis_open)
         self.assertIn("Inspecting files line by line", vis_open)
         self.assertIn("Check File: app.py (Ln 1)", vis_open)
         self.assertIn("Final answer stays visible.", vis_open)
 
-        # Collapse: hides all details, keeps summary header & final answer
+        # Collapse: hides all details AND bottom footer, keeps top summary header & final answer
         TerminalRenderer.set_activity_collapsed(sec, True)
         vis_collapsed = tb.get_text(tb.get_start_iter(), tb.get_end_iter(), False)
         self.assertIn("Show details", vis_collapsed)
+        self.assertNotIn("End of 2 steps", vis_collapsed)
         self.assertNotIn("Inspecting files line by line", vis_collapsed)
         self.assertNotIn("Check File: app.py (Ln 1)", vis_collapsed)
         self.assertIn("Final answer stays visible.", vis_collapsed)
@@ -2691,6 +2701,24 @@ class TestWorkspaceLayout(unittest.TestCase):
         self.assertIn("Inspecting files line by line", vis_reopened)
         self.assertIn("Check File: app.py (Ln 1)", vis_reopened)
         self.assertIn("Run: $ pytest -q", vis_reopened)
+
+        # Restored transcript also defaults to collapsed so only final reply shows automatically
+        tb_restored = Gtk.TextBuffer()
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as tf:
+            tf.write('{"type": "USER_INPUT", "content": "<USER_REQUEST>check app</USER_REQUEST>"}\n')
+            tf.write('{"type": "PLANNER_RESPONSE", "thinking": "hidden thought", "tool_calls": [{"name": "read_file", "args": {"Path": "app.py", "StartLine": 1}}]}\n')
+            tf.write('{"type": "PLANNER_RESPONSE", "content": "Only final output visible"}\n')
+            tpath = tf.name
+        try:
+            TerminalRenderer.render_transcript(tb_restored, None, tpath, "conv-collapsed-1", "check app")
+            vis_restored = tb_restored.get_text(tb_restored.get_start_iter(), tb_restored.get_end_iter(), False)
+            self.assertIn("Only final output visible", vis_restored)
+            self.assertIn("Show details", vis_restored)
+            self.assertNotIn("hidden thought", vis_restored)
+            self.assertNotIn("Check File: app.py", vis_restored)
+        finally:
+            if os.path.exists(tpath):
+                os.remove(tpath)
 
 
 if __name__ == "__main__":

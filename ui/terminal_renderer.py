@@ -39,6 +39,8 @@ class ActivitySection:
     header_end_mark: Gtk.TextMark
     details_start_mark: Gtk.TextMark
     details_end_mark: Gtk.TextMark
+    footer_start_mark: Gtk.TextMark
+    footer_end_mark: Gtk.TextMark
     collapsed: bool = False
     is_running: bool = True
     step_count: int = 0
@@ -480,7 +482,9 @@ class TerminalRenderer:
                 if sections:
                     stale = [
                         k for k, sec in sections.items()
-                        if sec.header_start_mark.get_deleted() or sec.details_end_mark.get_deleted()
+                        if sec.header_start_mark.get_deleted()
+                        or sec.details_end_mark.get_deleted()
+                        or sec.footer_end_mark.get_deleted()
                     ]
                     for k in stale:
                         sections.pop(k, None)
@@ -597,7 +601,9 @@ class TerminalRenderer:
 
         details_start_mark = buffer.create_mark(None, buffer.get_end_iter(), True)
         details_end_mark = buffer.create_mark(None, buffer.get_end_iter(), True)
-        # Keep one blank separator outside details_end_mark so collapsed state stays cleanly spaced
+        footer_start_mark = buffer.create_mark(None, buffer.get_end_iter(), True)
+        footer_end_mark = buffer.create_mark(None, buffer.get_end_iter(), True)
+        # Keep one blank separator outside footer_end_mark so collapsed state stays cleanly spaced
         buffer.insert(buffer.get_end_iter(), "\n")
 
         section = ActivitySection(
@@ -610,6 +616,8 @@ class TerminalRenderer:
             header_end_mark=header_end_mark,
             details_start_mark=details_start_mark,
             details_end_mark=details_end_mark,
+            footer_start_mark=footer_start_mark,
+            footer_end_mark=footer_end_mark,
             collapsed=bool(collapsed),
             is_running=True,
             step_count=0,
@@ -621,9 +629,54 @@ class TerminalRenderer:
         buffer._activity_sections[hdr_name] = section
 
         cls._render_activity_header(section)
+        cls._render_activity_footer(section)
         if view and not getattr(buffer, "_suppress_autoscroll", False):
             cls.scroll_to_bottom(view, buffer)
         return section
+
+    @classmethod
+    def _render_activity_footer(cls, section: ActivitySection) -> None:
+        """Renders or clears the bottom [Hide details] footer bar of an expanded ActivitySection."""
+        buf = section.buffer
+        if not buf or section.footer_start_mark.get_deleted() or section.footer_end_mark.get_deleted():
+            return
+
+        fs = buf.get_iter_at_mark(section.footer_start_mark)
+        fe = buf.get_iter_at_mark(section.footer_end_mark)
+        if fs.get_offset() != fe.get_offset():
+            buf.delete(fs, fe)
+
+        if section.collapsed or section.step_count <= 0:
+            pos = buf.get_iter_at_mark(section.footer_start_mark)
+            buf.move_mark(section.footer_end_mark, pos)
+            return
+
+        tmp_fe = buf.create_mark(None, buf.get_iter_at_mark(section.footer_start_mark), False)
+        tt = buf.get_tag_table()
+
+        def _put(text: str, style_tag_name: str) -> None:
+            if not text:
+                return
+            it = buf.get_iter_at_mark(tmp_fe)
+            style_tag = tt.lookup(style_tag_name)
+            if style_tag is not None:
+                buf.insert_with_tags(it, text, section.header_tag, section.details_tag, style_tag)
+            else:
+                buf.insert_with_tags(it, text, section.header_tag, section.details_tag)
+
+        n = section.step_count
+        _put("▴ ", "act_hdr_chev")
+        _put(f"End of {n} step{'s' if n != 1 else ''}", "act_hdr_meta")
+        if section.is_running:
+            _put(" · Working…", "act_hdr_meta")
+        elif section.elapsed is not None:
+            _put(f" · {section.elapsed:.1f}s", "act_hdr_meta")
+        _put("  ", "act_hdr_meta")
+        _put(" Hide details ", "act_hdr_pill")
+        _put("\n", "act_hdr_meta")
+
+        buf.move_mark(section.footer_end_mark, buf.get_iter_at_mark(tmp_fe))
+        buf.delete_mark(tmp_fe)
 
     @classmethod
     def _render_activity_header(cls, section: ActivitySection) -> None:
@@ -659,7 +712,9 @@ class TerminalRenderer:
             _put(chev, "act_hdr_chev")
             _put(section.title, "act_hdr_title")
             n = section.step_count
-            meta_bits = [f"{n} step{'s' if n != 1 else ''}"]
+            meta_bits = []
+            if n > 0 or not section.is_running:
+                meta_bits.append(f"{n} step{'s' if n != 1 else ''}")
             if section.is_running:
                 meta_bits.append("Working…")
             elif section.elapsed is not None:
@@ -689,6 +744,13 @@ class TerminalRenderer:
             render_fn()
             return
 
+        # Remove bottom footer temporarily so new details land strictly before it
+        if not section.footer_start_mark.get_deleted() and not section.footer_end_mark.get_deleted():
+            fs = buffer.get_iter_at_mark(section.footer_start_mark)
+            fe = buffer.get_iter_at_mark(section.footer_end_mark)
+            if fs.get_offset() != fe.get_offset():
+                buffer.delete(fs, fe)
+
         ins_it = buffer.get_iter_at_mark(section.details_end_mark)
         tmp_start = buffer.create_mark(None, ins_it, True)
         tmp_end = buffer.create_mark(None, ins_it, False)
@@ -707,27 +769,58 @@ class TerminalRenderer:
         end_it = buffer.get_iter_at_mark(tmp_end)
         buffer.apply_tag(section.details_tag, start_it, end_it)
         buffer.move_mark(section.details_end_mark, end_it)
+        if not section.footer_start_mark.get_deleted():
+            buffer.move_mark(section.footer_start_mark, end_it)
+        if not section.footer_end_mark.get_deleted():
+            buffer.move_mark(section.footer_end_mark, end_it)
         buffer.delete_mark(tmp_start)
         buffer.delete_mark(tmp_end)
 
         if count_step:
             section.step_count += 1
         cls._render_activity_header(section)
+        cls._render_activity_footer(section)
 
         if view and not section.collapsed:
             cls.scroll_to_bottom(view, buffer)
+
+    @classmethod
+    def _notify_activity_visibility_changed(cls, buffer: Gtk.TextBuffer) -> None:
+        cb = getattr(buffer, "_on_activity_visibility_changed", None)
+        if callable(cb):
+            try:
+                cb()
+            except Exception:
+                pass
 
     @classmethod
     def set_activity_collapsed(cls, section: Optional[ActivitySection], collapsed: bool) -> None:
         """Collapses or expands an ActivitySection, hiding or revealing all details."""
         if not section:
             return
+        was_collapsed = section.collapsed
         section.collapsed = bool(collapsed)
         section.details_tag.set_property("invisible", section.collapsed)
         cls._render_activity_header(section)
+        cls._render_activity_footer(section)
+        cls._notify_activity_visibility_changed(section.buffer)
         if section.view is not None:
             try:
                 section.view.queue_draw()
+                if section.collapsed and not was_collapsed and not section.header_start_mark.get_deleted():
+                    def _scroll_hdr():
+                        try:
+                            if not section.header_start_mark.get_deleted():
+                                vr = section.view.get_visible_rect()
+                                hl = section.view.get_iter_location(
+                                    section.buffer.get_iter_at_mark(section.header_start_mark)
+                                )
+                                if vr.height > 0 and hl.y < vr.y:
+                                    section.view.scroll_to_mark(section.header_start_mark, 0.08, False, 0.0, 0.0)
+                        except Exception:
+                            pass
+                        return False
+                    GLib.idle_add(_scroll_hdr)
             except Exception:
                 pass
 
@@ -752,6 +845,8 @@ class TerminalRenderer:
         if elapsed is not None:
             section.elapsed = elapsed
         cls._render_activity_header(section)
+        cls._render_activity_footer(section)
+        cls._notify_activity_visibility_changed(section.buffer)
 
     @classmethod
     def ensure_autoscroll_attached(cls, view: Optional[Gtk.TextView]) -> None:
@@ -2175,7 +2270,7 @@ class TerminalRenderer:
 
                         if (thinking or tool_calls) and active_activity is None:
                             active_activity = cls.begin_activity_section(
-                                buffer, view, title="Agent Activity", collapsed=False
+                                buffer, view, title="Agent Activity", collapsed=True
                             )
 
                         # Agent Thinking
@@ -2278,7 +2373,7 @@ class TerminalRenderer:
                                 preview = out + "\n\n"
                             if active_activity is None:
                                 active_activity = cls.begin_activity_section(
-                                    buffer, view, title="Agent Activity", collapsed=False
+                                    buffer, view, title="Agent Activity", collapsed=True
                                 )
                             cls.append_activity_detail(
                                 active_activity,
