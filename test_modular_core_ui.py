@@ -1518,8 +1518,10 @@ class TestWorkspaceLayout(unittest.TestCase):
         TerminalRenderer.insert_code_write(tb, None, "README.md", md_content)
 
         text = tb.get_text(tb.get_start_iter(), tb.get_end_iter(), True)
-        self.assertIn("# Project Overview", text)
-        self.assertIn("## Section 1", text)
+        self.assertIn("Project Overview", text)
+        self.assertIn("Section 1", text)
+        self.assertNotIn("# Project Overview", text)
+        self.assertNotIn("## Section 1", text)
         self.assertIn("vital", text)
         self.assertIn("README.md", text)
         self.assertIn("[Markdown]", text)
@@ -2669,32 +2671,33 @@ class TestWorkspaceLayout(unittest.TestCase):
         )
         TerminalRenderer.insert_response_block(tb, tv, "Final answer stays visible.")
 
-        # Default collapsed: only summary + final output show automatically
+        # Default collapsed: clean summary without Show/Hide clutter + decorated final output
         vis_default = tb.get_text(tb.get_start_iter(), tb.get_end_iter(), False)
-        self.assertIn("Show details", vis_default)
+        self.assertNotIn("Show details", vis_default)
+        self.assertNotIn("Hide details", vis_default)
         self.assertNotIn("Inspecting files line by line", vis_default)
         self.assertNotIn("Check File: app.py (Ln 1)", vis_default)
+        self.assertIn("✦ Agent Response", vis_default)
         self.assertIn("Final answer stays visible.", vis_default)
 
-        # Expand: user sees all history line by line + bottom Hide details footer
+        # Expand programmatically: details appear without Show/Hide clutter
         TerminalRenderer.set_activity_collapsed(sec, False)
         vis_open = tb.get_text(tb.get_start_iter(), tb.get_end_iter(), False)
-        self.assertIn("Hide details", vis_open)
-        self.assertIn("End of 2 steps", vis_open)
+        self.assertNotIn("Hide details", vis_open)
+        self.assertNotIn("End of 2 steps", vis_open)
         self.assertIn("Inspecting files line by line", vis_open)
         self.assertIn("Check File: app.py (Ln 1)", vis_open)
         self.assertIn("Final answer stays visible.", vis_open)
 
-        # Collapse: hides all details AND bottom footer, keeps top summary header & final answer
+        # Collapse programmatically: hides all details, keeps summary header & final answer
         TerminalRenderer.set_activity_collapsed(sec, True)
         vis_collapsed = tb.get_text(tb.get_start_iter(), tb.get_end_iter(), False)
-        self.assertIn("Show details", vis_collapsed)
-        self.assertNotIn("End of 2 steps", vis_collapsed)
+        self.assertNotIn("Show details", vis_collapsed)
         self.assertNotIn("Inspecting files line by line", vis_collapsed)
         self.assertNotIn("Check File: app.py (Ln 1)", vis_collapsed)
         self.assertIn("Final answer stays visible.", vis_collapsed)
 
-        # Appending new step while collapsed keeps details hidden until expanded
+        # Appending new step while collapsed keeps details hidden
         TerminalRenderer.append_activity_detail(
             sec, tb, tv,
             lambda: TerminalRenderer.insert_tool_line(tb, tv, "Run: $ pytest -q"),
@@ -2707,13 +2710,12 @@ class TestWorkspaceLayout(unittest.TestCase):
         TerminalRenderer.toggle_activity_section(sec)
         TerminalRenderer.finish_activity_section(sec, elapsed=1.5)
         vis_reopened = tb.get_text(tb.get_start_iter(), tb.get_end_iter(), False)
-        self.assertIn("Hide details", vis_reopened)
         self.assertIn("1.5s", vis_reopened)
         self.assertIn("Inspecting files line by line", vis_reopened)
         self.assertIn("Check File: app.py (Ln 1)", vis_reopened)
         self.assertIn("Run: $ pytest -q", vis_reopened)
 
-        # Restored transcript renders per-action collapsible summaries (Thought, Explored, Ran, Edited)
+        # Restored transcript renders clean 1-line summaries (no Show/Hide) + decorated final output
         tb_restored = Gtk.TextBuffer()
         with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as tf:
             tf.write('{"type": "USER_INPUT", "content": "<USER_REQUEST>check app</USER_REQUEST>"}\n')
@@ -2726,27 +2728,22 @@ class TestWorkspaceLayout(unittest.TestCase):
                 ']}\n'
             )
             tf.write('{"type": "GENERIC", "content": "12 passed in 0.4s"}\n')
-            tf.write('{"type": "PLANNER_RESPONSE", "content": "Only final output visible"}\n')
+            tf.write('{"type": "PLANNER_RESPONSE", "content": "## Summary\\n\\n- First item\\n- Second item"}\n')
             tpath = tf.name
         try:
             TerminalRenderer.render_transcript(tb_restored, None, tpath, "conv-collapsed-1", "check app")
             vis_restored = tb_restored.get_text(tb_restored.get_start_iter(), tb_restored.get_end_iter(), False)
-            self.assertIn("Only final output visible", vis_restored)
+            self.assertIn("✦ Agent Response", vis_restored)
+            self.assertIn("Summary", vis_restored)
+            self.assertNotIn("## Summary", vis_restored)
+            self.assertIn("• First item", vis_restored)
             self.assertIn("Thought", vis_restored)
             self.assertIn("Explored 2 files (app.py, css.py)", vis_restored)
             self.assertIn("Bash(pytest -q)", vis_restored)
+            self.assertNotIn(" Show ", vis_restored)
+            self.assertNotIn(" Hide ", vis_restored)
             self.assertNotIn("Check File: app.py", vis_restored)
             self.assertNotIn("12 passed in 0.4s", vis_restored)
-
-            # Expanding ONLY the Ran item reveals its command + output without expanding Explored or Thought
-            sections = list(tb_restored._activity_sections.values())
-            ran_sec = [s for s in sections if s.category == "ran"][0]
-            TerminalRenderer.set_activity_collapsed(ran_sec, False)
-            vis_ran_open = tb_restored.get_text(tb_restored.get_start_iter(), tb_restored.get_end_iter(), False)
-            self.assertIn("Run: $ pytest -q", vis_ran_open)
-            self.assertIn("12 passed in 0.4s", vis_ran_open)
-            self.assertIn("End of 1 item", vis_ran_open)
-            self.assertNotIn("Check File: app.py", vis_ran_open)
         finally:
             if os.path.exists(tpath):
                 os.remove(tpath)
@@ -2791,37 +2788,27 @@ class TestWorkspaceLayout(unittest.TestCase):
 
         vis = tb.get_text(tb.get_start_iter(), tb.get_end_iter(), False)
         self.assertNotIn("Working (Gemini)", vis)
+        self.assertNotIn(" Show ", vis)
+        self.assertNotIn(" Hide ", vis)
         self.assertIn("Ran 2 commands (ls -la, pytest)", vis)
         self.assertIn("Explored ui/css.py", vis)
         self.assertIn("Edited gnome_assistant.py", vis)
         self.assertNotIn("Check File: ui/css.py (Ln 1)", vis)
 
-        # Expanding Explored shows only Explored details
-        explored_sec = [s for s in tr.items if s.category == "explored"][0]
-        TerminalRenderer.toggle_activity_section(explored_sec)
-        vis2 = tb.get_text(tb.get_start_iter(), tb.get_end_iter(), False)
-        self.assertIn("Check File: ui/css.py (Ln 1)", vis2)
-        self.assertNotIn("Run: $ ls -la", vis2)
-
-        # Verify row hit-testing works across the entire header row (left and right side)
-        win = Gtk.Window()
-        sw = Gtk.ScrolledWindow()
-        sw.set_child(tv)
-        win.set_child(sw)
-        win.set_default_size(600, 300)
-        win.present()
-        from gi.repository import GLib
-        ctx = GLib.MainContext.default()
-        for _ in range(10):
-            while ctx.pending():
-                ctx.iteration(False)
-        try:
-            hl = tv.get_iter_location(tb.get_iter_at_mark(explored_sec.header_start_mark))
-            wx, wy = tv.buffer_to_window_coords(Gtk.TextWindowType.WIDGET, hl.x + 5, hl.y + 5)
-            self.assertIs(TerminalRenderer._find_activity_section_at(tv, wx, wy), explored_sec)
-            self.assertIs(TerminalRenderer._find_activity_section_at(tv, 420, wy), explored_sec)
-        finally:
-            win.destroy()
+        # Verify decorated final response card strips raw markdown hashes and frames clearly
+        TerminalRenderer.insert_response_block(
+            tb, tv,
+            "# Overview\n\n### Key Points\n- Clean item\n> Helpful quote\n",
+            elapsed=1.2,
+        )
+        full_vis = tb.get_text(tb.get_start_iter(), tb.get_end_iter(), False)
+        self.assertIn("✦ Agent Response · 1.2s", full_vis)
+        self.assertIn("Overview", full_vis)
+        self.assertIn("Key Points", full_vis)
+        self.assertNotIn("# Overview", full_vis)
+        self.assertNotIn("### Key Points", full_vis)
+        self.assertIn("• Clean item", full_vis)
+        self.assertIn("┃ Helpful quote", full_vis)
 
 
 if __name__ == "__main__":

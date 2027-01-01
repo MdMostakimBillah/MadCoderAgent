@@ -183,19 +183,6 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
             if ctrl and shift and keyval in (Gdk.KEY_e, Gdk.KEY_E):
                 self.explorer_toggle_btn.set_active(not self.explorer_toggle_btn.get_active())
                 return True
-            if ctrl and keyval in (Gdk.KEY_o, Gdk.KEY_O):
-                tab = self._active_tab
-                buf = tab.term_buffer if tab else None
-                sections = list((getattr(buf, "_activity_sections", None) or {}).values()) if buf else []
-                live_secs = [s for s in sections if not s.header_start_mark.get_deleted()]
-                if live_secs:
-                    if shift:
-                        any_open = any(not s.collapsed for s in live_secs)
-                        for s in live_secs:
-                            TerminalRenderer.set_activity_collapsed(s, any_open)
-                    else:
-                        TerminalRenderer.toggle_activity_section(live_secs[-1])
-                    return True
             return False
         key_ctrl.connect("key-pressed", _on_key_pressed)
         self.add_controller(key_ctrl)
@@ -858,68 +845,7 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
         TerminalRenderer.setup_tags(tab.term_buffer)
         scroll.set_child(view)
         TerminalRenderer.ensure_autoscroll_attached(view)
-        TerminalRenderer.ensure_activity_handlers_attached(view)
-
-        term_overlay = Gtk.Overlay()
-        term_overlay.set_hexpand(True)
-        term_overlay.set_vexpand(True)
-        term_overlay.set_child(scroll)
-
-        hide_details_btn = Gtk.Button(label="▴ Hide details")
-        hide_details_btn.add_css_class("floating-collapse-btn")
-        hide_details_btn.set_halign(Gtk.Align.END)
-        hide_details_btn.set_valign(Gtk.Align.START)
-        hide_details_btn.set_margin_top(10)
-        hide_details_btn.set_margin_end(16)
-        hide_details_btn.set_cursor_from_name("pointer")
-        hide_details_btn.set_tooltip_text("Collapse expanded agent activity details")
-        hide_details_btn.set_visible(False)
-        hide_details_btn._target_section = None
-        tab.floating_hide_details_btn = hide_details_btn
-
-        def _sync_floating_hide_btn(*_args):
-            sections = getattr(tab.term_buffer, "_activity_sections", None)
-            if not sections:
-                hide_details_btn._target_section = None
-                hide_details_btn.set_visible(False)
-                return
-            try:
-                vr = view.get_visible_rect()
-                if vr.height <= 0:
-                    hide_details_btn._target_section = None
-                    hide_details_btn.set_visible(False)
-                    return
-                target = None
-                for sec in sections.values():
-                    if sec.collapsed or sec.step_count <= 0:
-                        continue
-                    if sec.header_start_mark.get_deleted() or sec.details_end_mark.get_deleted():
-                        continue
-                    hl = view.get_iter_location(tab.term_buffer.get_iter_at_mark(sec.header_start_mark))
-                    end_mark = sec.footer_end_mark if not sec.footer_end_mark.get_deleted() else sec.details_end_mark
-                    el = view.get_iter_location(tab.term_buffer.get_iter_at_mark(end_mark))
-                    if hl.y + hl.height < vr.y and (el.y + el.height) > vr.y:
-                        target = sec
-                hide_details_btn._target_section = target
-                hide_details_btn.set_visible(target is not None)
-            except Exception:
-                hide_details_btn._target_section = None
-                hide_details_btn.set_visible(False)
-
-        def _on_floating_hide_clicked(_btn):
-            sec = getattr(hide_details_btn, "_target_section", None)
-            if sec is not None:
-                TerminalRenderer.set_activity_collapsed(sec, True)
-            _sync_floating_hide_btn()
-
-        hide_details_btn.connect("clicked", _on_floating_hide_clicked)
-        tab.term_buffer._on_activity_visibility_changed = lambda: GLib.idle_add(lambda: (_sync_floating_hide_btn(), False)[1])
-        vadj = scroll.get_vadjustment()
-        if vadj:
-            vadj.connect("value-changed", _sync_floating_hide_btn)
-            vadj.connect("changed", _sync_floating_hide_btn)
-        term_overlay.add_overlay(hide_details_btn)
-        term_box.append(term_overlay)
+        term_box.append(scroll)
 
         # Code Viewer
         code_viewer = AgentCodeViewer(tab=tab, engine=self.engine)

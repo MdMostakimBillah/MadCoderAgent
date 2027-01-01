@@ -1716,26 +1716,6 @@ textview.terminal-view selection,
     color: #ffffff;
 }
 
-button.floating-collapse-btn {
-    background-color: rgba(24, 24, 28, 0.94);
-    background-image: linear-gradient(to bottom, #24262e, #1a1b20);
-    border: 1px solid rgba(121, 183, 238, 0.42);
-    border-radius: 14px;
-    padding: 3px 11px;
-    min-height: 24px;
-    font-size: 8pt;
-    font-weight: 700;
-    color: #79b7ee;
-    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.45);
-}
-
-button.floating-collapse-btn:hover {
-    background-color: #262b36;
-    background-image: none;
-    border-color: #79b7ee;
-    color: #ffffff;
-}
-
 /* =========================================================================
    Bottom Input Dock (Neutral Console Input Bar)
    ========================================================================= */

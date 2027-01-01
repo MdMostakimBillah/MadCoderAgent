@@ -335,19 +335,109 @@ class TerminalRenderer:
         "code_cmt": {"foreground": "#6e7681", "style": Pango.Style.ITALIC},
         "tool_cmd_hdr": {"foreground": "#38bdf8", "weight": Pango.Weight.BOLD},
         "tool_out": {"foreground": "#94a3b8"},
-        "reply_hdr": {"foreground": "#38bdf8", "weight": Pango.Weight.BOLD},
-        "reply_text": {"foreground": "#f1f5f9"},
-        "reply_bold": {"foreground": "#ffffff", "weight": Pango.Weight.BOLD},
-        "reply_h1": {"foreground": "#38bdf8", "weight": Pango.Weight.BOLD, "scale": 1.15},
-        "reply_h2": {"foreground": "#818cf8", "weight": Pango.Weight.BOLD, "scale": 1.08},
-        "reply_h3": {"foreground": "#93c5fd", "weight": Pango.Weight.BOLD, "scale": 1.02},
-        "reply_inline_code": {
+        "reply_hdr": {
             "foreground": "#38bdf8",
-            "background": "rgba(56, 189, 248, 0.12)",
+            "weight": Pango.Weight.BOLD,
+            "paragraph-background": "#14171d",
+        },
+        "reply_card_rule": {
+            "foreground": "#2e3748",
+            "paragraph-background": "#181d26",
+            "pixels-above-lines": 6,
+            "pixels-below-lines": 5,
+            "left-margin": 14,
+            "right-margin": 14,
+        },
+        "reply_card_badge": {
+            "foreground": "#34d399",
+            "paragraph-background": "#181d26",
             "weight": Pango.Weight.BOLD,
         },
-        "reply_bullet": {"foreground": "#38bdf8", "weight": Pango.Weight.BOLD},
-        "reply_quote": {"foreground": "#94a3b8", "style": Pango.Style.ITALIC},
+        "reply_card_title": {
+            "foreground": "#f8fafc",
+            "paragraph-background": "#181d26",
+            "weight": Pango.Weight.BOLD,
+        },
+        "reply_card_meta": {
+            "foreground": "#94a3b8",
+            "paragraph-background": "#181d26",
+        },
+        "reply_card_ftr": {
+            "foreground": "#2e3748",
+            "paragraph-background": "#14171d",
+            "pixels-above-lines": 4,
+            "pixels-below-lines": 6,
+            "left-margin": 14,
+            "right-margin": 14,
+        },
+        "reply_text": {
+            "foreground": "#e6edf3",
+            "paragraph-background": "#14171d",
+            "pixels-above-lines": 2,
+            "pixels-below-lines": 3,
+            "left-margin": 18,
+            "right-margin": 18,
+        },
+        "reply_bold": {
+            "foreground": "#ffffff",
+            "weight": Pango.Weight.BOLD,
+            "paragraph-background": "#14171d",
+        },
+        "reply_h1": {
+            "foreground": "#7dd3fc",
+            "weight": Pango.Weight.BOLD,
+            "scale": 1.22,
+            "paragraph-background": "#14171d",
+            "pixels-above-lines": 8,
+            "pixels-below-lines": 4,
+            "left-margin": 18,
+            "right-margin": 18,
+        },
+        "reply_h2": {
+            "foreground": "#93c5fd",
+            "weight": Pango.Weight.BOLD,
+            "scale": 1.12,
+            "paragraph-background": "#14171d",
+            "pixels-above-lines": 6,
+            "pixels-below-lines": 3,
+            "left-margin": 18,
+            "right-margin": 18,
+        },
+        "reply_h3": {
+            "foreground": "#cbd5e1",
+            "weight": Pango.Weight.BOLD,
+            "scale": 1.04,
+            "paragraph-background": "#14171d",
+            "pixels-above-lines": 5,
+            "pixels-below-lines": 2,
+            "left-margin": 18,
+            "right-margin": 18,
+        },
+        "reply_inline_code": {
+            "foreground": "#7dd3fc",
+            "background": "rgba(56, 189, 248, 0.14)",
+            "weight": Pango.Weight.BOLD,
+        },
+        "reply_bullet": {
+            "foreground": "#38bdf8",
+            "weight": Pango.Weight.BOLD,
+            "paragraph-background": "#14171d",
+        },
+        "reply_quote": {
+            "foreground": "#94a3b8",
+            "style": Pango.Style.ITALIC,
+            "paragraph-background": "#14171d",
+            "left-margin": 18,
+            "right-margin": 18,
+        },
+        "reply_hr": {
+            "foreground": "#2e3748",
+            "paragraph-background": "#14171d",
+            "pixels-above-lines": 4,
+            "pixels-below-lines": 4,
+            "left-margin": 18,
+            "right-margin": 18,
+        },
         "reply_italic": {"foreground": "#cbd5e1", "style": Pango.Style.ITALIC},
         "reply_link": {"foreground": "#38bdf8", "underline": Pango.Underline.SINGLE},
         "reply_strikethrough": {"strikethrough": True, "foreground": "#94a3b8"},
@@ -576,56 +666,8 @@ class TerminalRenderer:
 
     @classmethod
     def ensure_activity_handlers_attached(cls, view: Optional[Gtk.TextView]) -> None:
-        """Attaches click-to-toggle and pointer hover cursor for collapsible ActivitySection headers."""
-        if not view or getattr(view, "_activity_handlers_attached", False):
-            return
-        view._activity_handlers_attached = True
-        view._act_press_xy = None
-
-        click = Gtk.GestureClick.new()
-        click.set_button(1)
-        # CAPTURE phase ensures Gtk.TextView's internal drag/click gesture does not swallow clicks
-        click.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-
-        def _on_pressed(_gesture, n_press, x, y):
-            view._act_press_xy = (float(x), float(y)) if n_press == 1 else None
-
-        def _on_released(_gesture, n_press, x, y):
-            press_xy = getattr(view, "_act_press_xy", None)
-            view._act_press_xy = None
-            if n_press != 1 or press_xy is None:
-                return
-            if abs(float(x) - press_xy[0]) > 6.0 or abs(float(y) - press_xy[1]) > 6.0:
-                return
-            buf = view.get_buffer()
-            if not buf or buf.get_has_selection():
-                return
-            sec = cls._find_activity_section_at(view, x, y)
-            if sec is not None:
-                cls.toggle_activity_section(sec)
-
-        click.connect("pressed", _on_pressed)
-        click.connect("released", _on_released)
-        view.add_controller(click)
-
-        motion = Gtk.EventControllerMotion.new()
-
-        def _on_motion(_ctrl, x, y):
-            over_hdr = cls._find_activity_section_at(view, x, y) is not None
-            try:
-                view.set_cursor_from_name("pointer" if over_hdr else "text")
-            except Exception:
-                pass
-
-        def _on_leave(_ctrl):
-            try:
-                view.set_cursor_from_name("text")
-            except Exception:
-                pass
-
-        motion.connect("motion", _on_motion)
-        motion.connect("leave", _on_leave)
-        view.add_controller(motion)
+        """Retained as a no-op compatibility hook (Show/Hide toggle UI removed)."""
+        return
 
     @classmethod
     def _format_entry_preview(cls, entries: List[str], max_items: int = 3, max_chars: int = 68) -> str:
@@ -730,7 +772,7 @@ class TerminalRenderer:
 
     @classmethod
     def _render_activity_footer(cls, section: ActivitySection) -> None:
-        """Renders or clears the bottom [Hide] footer bar of an expanded ActivitySection."""
+        """Clears any legacy footer marks (Show/Hide controls removed)."""
         buf = section.buffer
         if not buf or section.footer_start_mark.get_deleted() or section.footer_end_mark.get_deleted():
             return
@@ -739,38 +781,8 @@ class TerminalRenderer:
         fe = buf.get_iter_at_mark(section.footer_end_mark)
         if fs.get_offset() != fe.get_offset():
             buf.delete(fs, fe)
-
-        if section.collapsed or section.step_count <= 0:
-            pos = buf.get_iter_at_mark(section.footer_start_mark)
-            buf.move_mark(section.footer_end_mark, pos)
-            return
-
-        tmp_fe = buf.create_mark(None, buf.get_iter_at_mark(section.footer_start_mark), False)
-        tt = buf.get_tag_table()
-
-        def _put(text: str, style_tag_name: str) -> None:
-            if not text:
-                return
-            it = buf.get_iter_at_mark(tmp_fe)
-            style_tag = tt.lookup(style_tag_name)
-            if style_tag is not None:
-                buf.insert_with_tags(it, text, section.header_tag, section.details_tag, style_tag)
-            else:
-                buf.insert_with_tags(it, text, section.header_tag, section.details_tag)
-
-        n = section.step_count
-        _put("▴ ", "act_hdr_chev")
-        unit = "step" if section.category == "activity" else "item"
-        _put(f"End of {n} {unit}{'s' if n != 1 else ''}", "act_hdr_meta")
-        if section.is_running:
-            _put(" · Working…", "act_hdr_meta")
-        elif section.elapsed is not None:
-            _put(f" · {section.elapsed:.1f}s", "act_hdr_meta")
-        _put("  ", "act_hdr_meta")
-        _put(" Hide details " if section.category == "activity" else " Hide ", "act_hdr_pill")
-
-        buf.move_mark(section.footer_end_mark, buf.get_iter_at_mark(tmp_fe))
-        buf.delete_mark(tmp_fe)
+        pos = buf.get_iter_at_mark(section.footer_start_mark)
+        buf.move_mark(section.footer_end_mark, pos)
 
     @classmethod
     def _render_activity_header(cls, section: ActivitySection) -> None:
@@ -810,8 +822,7 @@ class TerminalRenderer:
                 if section.elapsed is not None:
                     _put(f" · {section.elapsed:.1f}s", "act_hdr_meta")
             else:
-                chev = "▸ " if section.collapsed else "▾ "
-                _put(chev, "act_hdr_chev")
+                _put("● ", "act_hdr_chev")
                 _put(section.title, "act_hdr_title")
                 n = section.step_count
                 meta_bits = []
@@ -822,12 +833,10 @@ class TerminalRenderer:
                 elif section.elapsed is not None:
                     meta_bits.append(f"{section.elapsed:.1f}s")
                 _put(" · " + " · ".join(meta_bits), "act_hdr_meta")
-                _put("  ", "act_hdr_meta")
-                _put(" Show details " if section.collapsed else " Hide details ", "act_hdr_pill")
         else:
             dot_tag = f"act_dot_{cat}" if tt.lookup(f"act_dot_{cat}") is not None else "act_hdr_chev"
             dot_char = "○ " if cat == "thought" else "● "
-            _put(dot_char if section.collapsed else "▾ ", dot_tag if section.collapsed else "act_hdr_chev")
+            _put(dot_char, dot_tag)
             n = max(len(section.entries), section.step_count)
             preview = cls._format_entry_preview(section.entries)
 
@@ -858,7 +867,7 @@ class TerminalRenderer:
                     _put("Edited ", "act_hdr_title")
                     _put(preview, "act_hdr_meta")
                 else:
-                    _put(f"Edited {n} file{'s' if n != 1 else ''}", "act_hdr_title")
+                    _put(f"Edited {n} file{'s' if n != 1 else ''}", "act_hdr_meta")
                     if preview:
                         _put(f" ({preview})", "act_hdr_meta")
             elif cat == "wrote":
@@ -873,9 +882,6 @@ class TerminalRenderer:
                 _put(section.title, "act_hdr_title")
                 if preview:
                     _put(f" ({preview})", "act_hdr_meta")
-
-            _put("  ", "act_hdr_meta")
-            _put(" Show " if section.collapsed else " Hide ", "act_hdr_pill")
 
         new_he = buf.get_iter_at_mark(tmp_he)
         buf.move_mark(section.header_end_mark, new_he)
@@ -1814,15 +1820,21 @@ class TerminalRenderer:
         view: Optional[Gtk.TextView],
         elapsed: Optional[float] = None,
     ) -> None:
-        """Opens the agent response block (used before streamed deltas)."""
-        cls._ensure_blank_line(buffer, view, "reply_hdr")
-        cls.insert_text(buffer, view, cls._box_header("Agent Response", elapsed), "reply_hdr")
+        """Opens a well-decorated, framed agent response card header."""
+        cls._ensure_blank_line(buffer, view, "reply_card_rule")
+        cls.insert_text(buffer, view, "╭─ ", "reply_card_rule")
+        cls.insert_text(buffer, view, "✦ ", "reply_card_badge")
+        cls.insert_text(buffer, view, "Agent Response", "reply_card_title")
+        meta = f" · {elapsed:.1f}s" if elapsed is not None else ""
+        if meta:
+            cls.insert_text(buffer, view, meta, "reply_card_meta")
+        used = len("╭─ ✦ Agent Response") + len(meta)
+        fill = max(2, cls.BOX_WIDTH - used - 1)
+        cls.insert_text(buffer, view, " " + "─" * fill + "\n", "reply_card_rule")
 
     @classmethod
     def insert_response_footer(cls, buffer: Gtk.TextBuffer, view: Optional[Gtk.TextView]) -> None:
         """Closes an agent response block opened by insert_response_header."""
-        # Guarantee the closing rule starts on its own line even when the last
-        # streamed delta did not end with a newline.
         try:
             if buffer and buffer.get_char_count() > 0:
                 end = cls._get_insert_iter(buffer)
@@ -1830,10 +1842,11 @@ class TerminalRenderer:
                 if prev.backward_char():
                     last = buffer.get_text(prev, end, True)
                     if last not in ("\n", ""):
-                        cls.insert_text(buffer, view, "\n", "reply_hdr")
+                        cls.insert_text(buffer, view, "\n", "reply_text")
         except Exception:
             pass
-        cls.insert_text(buffer, view, cls._box_footer() + "\n", "reply_hdr")
+        cls.insert_text(buffer, view, cls._box_footer(), "reply_card_ftr")
+        cls.insert_text(buffer, view, "\n", "out")
 
     @classmethod
     def _insert_code_editor_block(
@@ -2135,7 +2148,7 @@ class TerminalRenderer:
 
             # Horizontal rule (--- or *** or ___)
             if re.match(r"^\s*[-*_]{3,}\s*$", line):
-                cls.insert_text(buffer, view, "  " + "─" * min(cls.BOX_WIDTH - 4, 60) + "\n", "diff_chunk_hdr", max_lines)
+                cls.insert_text(buffer, view, "─" * min(cls.BOX_WIDTH - 4, 62) + "\n", "reply_hr", max_lines)
                 i += 1
                 continue
 
@@ -2147,10 +2160,10 @@ class TerminalRenderer:
                 content = task_m.group(3)
                 indent = " " * max(0, len(pfx) - 1)
                 if checked:
-                    cls.insert_text(buffer, view, f"  {indent}☑ ", "task_checked", max_lines)
+                    cls.insert_text(buffer, view, f"{indent}☑ ", "task_checked", max_lines)
                     cls._insert_inline_tokens(buffer, view, content, "reply_quote", max_lines)
                 else:
-                    cls.insert_text(buffer, view, f"  {indent}☐ ", "task_unchecked", max_lines)
+                    cls.insert_text(buffer, view, f"{indent}☐ ", "task_unchecked", max_lines)
                     cls._insert_inline_tokens(buffer, view, content, "reply_text", max_lines)
                 cls.insert_text(buffer, view, "\n", "reply_text", max_lines)
                 i += 1
@@ -2158,47 +2171,53 @@ class TerminalRenderer:
 
             # Heading 1 (# Title)
             if re.match(r"^#\s+", line):
-                content = re.sub(r"^#\s+", "", line)
-                cls.insert_text(buffer, view, f"\n# {content}\n", "reply_h1", max_lines)
+                content = re.sub(r"^#\s+", "", line).strip()
+                cls._insert_inline_tokens(buffer, view, content, "reply_h1", max_lines)
+                cls.insert_text(buffer, view, "\n", "reply_h1", max_lines)
                 i += 1
                 continue
 
             # Heading 2 (## Title)
             if re.match(r"^##\s+", line):
-                content = re.sub(r"^##\s+", "", line)
-                cls.insert_text(buffer, view, f"\n## {content}\n", "reply_h2", max_lines)
+                content = re.sub(r"^##\s+", "", line).strip()
+                cls._insert_inline_tokens(buffer, view, content, "reply_h2", max_lines)
+                cls.insert_text(buffer, view, "\n", "reply_h2", max_lines)
                 i += 1
                 continue
 
             # Heading 3 (### Title)
             if re.match(r"^###\s+", line):
-                content = re.sub(r"^###\s+", "", line)
-                cls.insert_text(buffer, view, f"\n### {content}\n", "reply_h3", max_lines)
+                content = re.sub(r"^###\s+", "", line).strip()
+                cls._insert_inline_tokens(buffer, view, content, "reply_h3", max_lines)
+                cls.insert_text(buffer, view, "\n", "reply_h3", max_lines)
                 i += 1
                 continue
 
             # Heading 4+ (#### Title)
             if re.match(r"^####+\s+", line):
-                content = re.sub(r"^####+\s+", "", line)
-                cls.insert_text(buffer, view, f"\n#### {content}\n", "reply_bold", max_lines)
+                content = re.sub(r"^####+\s+", "", line).strip()
+                cls._insert_inline_tokens(buffer, view, content, "reply_bold", max_lines)
+                cls.insert_text(buffer, view, "\n", "reply_text", max_lines)
                 i += 1
                 continue
 
             # Blockquote (> Quote)
             if re.match(r"^>\s*", line):
                 content = re.sub(r"^>\s*", "", line)
-                cls.insert_text(buffer, view, "│ ", "reply_hdr", max_lines)
+                cls.insert_text(buffer, view, "┃ ", "reply_hdr", max_lines)
                 cls._insert_inline_tokens(buffer, view, content, "reply_quote", max_lines)
                 cls.insert_text(buffer, view, "\n", "reply_quote", max_lines)
                 i += 1
                 continue
 
             # Bullet or numbered list item
-            bullet_match = re.match(r"^(\s*[-*•]|\s*\d+\.)\s+(.*)", line)
+            bullet_match = re.match(r"^(\s*)([-*•]|\d+\.)\s+(.*)", line)
             if bullet_match:
-                bullet = bullet_match.group(1)
-                content = bullet_match.group(2)
-                cls.insert_text(buffer, view, f"  {bullet} ", "reply_bullet", max_lines)
+                indent_ws = bullet_match.group(1)
+                marker = bullet_match.group(2)
+                content = bullet_match.group(3)
+                pretty_marker = "•" if marker in ("-", "*", "•") else marker
+                cls.insert_text(buffer, view, f"{indent_ws}{pretty_marker} ", "reply_bullet", max_lines)
                 cls._insert_inline_tokens(buffer, view, content, "reply_text", max_lines)
                 cls.insert_text(buffer, view, "\n", "reply_text", max_lines)
                 i += 1
