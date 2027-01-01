@@ -1363,15 +1363,9 @@ class TerminalRenderer:
             buf = view.get_buffer() if hasattr(view, "get_buffer") else None
             if buf and (getattr(buf, "_welcome_centering", False) or getattr(buf, "_suppress_autoscroll", False)):
                 return
+            # Schedule scroll after GTK4 finishes validating line heights (never inside configure())
             if getattr(view, "_autoscroll", True):
-                view._programmatic_scroll = True
-                try:
-                    target = max(0.0, float(a.get_upper()) - float(a.get_page_size()))
-                    if abs(float(a.get_value()) - target) > 0.5:
-                        a.set_value(target)
-                    a._last_scroll_val = float(a.get_value())
-                finally:
-                    view._programmatic_scroll = False
+                cls.scroll_to_bottom(view, buf)
 
         adj.connect("value-changed", _on_value_changed)
         adj.connect("changed", _on_changed)
@@ -1423,23 +1417,12 @@ class TerminalRenderer:
                         adj._last_upper = float(adj.get_upper())
                     finally:
                         view._programmatic_scroll = False
-                if hasattr(view, "scroll_to_mark") and cur_buf is not None:
-                    end_m = getattr(cur_buf, "_end_scroll_mark", None)
-                    if end_m is None or end_m.get_deleted():
-                        end_m = cur_buf.create_mark(None, cur_buf.get_end_iter(), False)
-                        cur_buf._end_scroll_mark = end_m
-                    else:
-                        cur_buf.move_mark(end_m, cur_buf.get_end_iter())
-                    view._programmatic_scroll = True
-                    try:
-                        view.scroll_to_mark(end_m, 0.0, False, 0.0, 1.0)
-                    finally:
-                        view._programmatic_scroll = False
             except Exception:
                 pass
             return False
 
-        GLib.idle_add(_do_scroll)
+        # Run after GtkTextView line-wrap validation (HIGH_IDLE) finishes so upper is exact.
+        GLib.idle_add(_do_scroll, priority=GLib.PRIORITY_LOW)
 
     @classmethod
     def insert_thinking_block(

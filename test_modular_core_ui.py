@@ -1915,9 +1915,51 @@ class TestWorkspaceLayout(unittest.TestCase):
         self.assertTrue(getattr(view, "_autoscroll", False))
 
         # Buffer growing at bottom (upper 1000 -> 1300) must keep autoscroll ON and scroll to 1100
+        from gi.repository import GLib
         adj.set_upper(1300)
+        ctx = GLib.MainContext.default()
+        while ctx.pending():
+            ctx.iteration(False)
         self.assertTrue(getattr(view, "_autoscroll", False))
         self.assertEqual(adj.get_value(), 1100.0)
+
+        # Real Gtk.ScrolledWindow + Gtk.TextView stays pinned to exact bottom as new steps arrive,
+        # and stays paused if the user scrolls up manually.
+        win = Gtk.Window()
+        win.set_default_size(480, 220)
+        sw = Gtk.ScrolledWindow()
+        real_tv = Gtk.TextView()
+        real_tv.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        real_tv.set_bottom_margin(12)
+        real_buf = real_tv.get_buffer()
+        TerminalRenderer.setup_tags(real_buf)
+        sw.set_child(real_tv)
+        TerminalRenderer.ensure_autoscroll_attached(real_tv)
+        win.set_child(sw)
+        win.present()
+
+        def _pump(ms: int = 40):
+            loop = GLib.MainLoop()
+            GLib.timeout_add(ms, lambda: (loop.quit(), False)[1])
+            loop.run()
+
+        _pump(60)
+        for i in range(15):
+            TerminalRenderer.insert_text(real_buf, real_tv, f"Line {i}: checking bottom autoscroll\n", "out")
+        _pump(80)
+        r_adj = real_tv.get_vadjustment()
+        r_target = max(0.0, float(r_adj.get_upper()) - float(r_adj.get_page_size()))
+        self.assertTrue(getattr(real_tv, "_autoscroll", False))
+        self.assertAlmostEqual(float(r_adj.get_value()), r_target, delta=1.5)
+
+        # User scrolls up: reading position must remain intact across new writes
+        r_adj.set_value(25.0)
+        _pump(40)
+        self.assertFalse(getattr(real_tv, "_autoscroll", True))
+        TerminalRenderer.insert_text(real_buf, real_tv, "Another new line while user reads top\n", "out")
+        _pump(60)
+        self.assertAlmostEqual(float(r_adj.get_value()), 25.0, delta=1.5)
+        win.destroy()
 
         # Forced scroll_to_bottom (e.g. on new prompt) resumes autoscroll
         adj.set_value(200)
