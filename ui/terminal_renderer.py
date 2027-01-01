@@ -532,61 +532,86 @@ class TerminalRenderer:
             cls.scroll_to_bottom(view, buffer)
 
     @classmethod
+    def _find_activity_section_at(cls, view: Gtk.TextView, x: float, y: float) -> Optional[ActivitySection]:
+        """Finds an ActivitySection header/footer at widget coordinates (x, y), anywhere on that row."""
+        buf = view.get_buffer()
+        sections = getattr(buf, "_activity_sections", None) if buf else None
+        if not buf or not sections:
+            return None
+        try:
+            bx, by = view.window_to_buffer_coords(Gtk.TextWindowType.WIDGET, int(round(x)), int(round(y)))
+            if bx < 0 or by < 0:
+                return None
+
+            res = view.get_iter_at_location(bx, by)
+            ok = res[0] if isinstance(res, (tuple, list)) else getattr(res, "found", True)
+            it = res[1] if isinstance(res, (tuple, list)) else getattr(res, "iter", res)
+            if ok and it is not None:
+                for tag in it.get_tags():
+                    tname = tag.get_property("name")
+                    if tname in sections:
+                        return sections[tname]
+
+            # Fallback: allow clicking anywhere along the same visual header/footer row
+            line_res = view.get_line_at_y(by)
+            line_it = line_res[0] if isinstance(line_res, (tuple, list)) else getattr(line_res, "target_iter", None)
+            if line_it is None:
+                return None
+            yr = view.get_line_yrange(line_it)
+            ly = yr[0] if isinstance(yr, (tuple, list)) else getattr(yr, "y", 0)
+            lh = yr[1] if isinstance(yr, (tuple, list)) else getattr(yr, "height", 0)
+            if by < ly or by > ly + lh:
+                return None
+            scan = line_it.copy()
+            while not scan.ends_line():
+                for tag in scan.get_tags():
+                    tname = tag.get_property("name")
+                    if tname in sections:
+                        return sections[tname]
+                if not scan.forward_char():
+                    break
+        except Exception:
+            pass
+        return None
+
+    @classmethod
     def ensure_activity_handlers_attached(cls, view: Optional[Gtk.TextView]) -> None:
         """Attaches click-to-toggle and pointer hover cursor for collapsible ActivitySection headers."""
         if not view or getattr(view, "_activity_handlers_attached", False):
             return
         view._activity_handlers_attached = True
+        view._act_press_xy = None
 
         click = Gtk.GestureClick.new()
         click.set_button(1)
+        # CAPTURE phase ensures Gtk.TextView's internal drag/click gesture does not swallow clicks
+        click.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+
+        def _on_pressed(_gesture, n_press, x, y):
+            view._act_press_xy = (float(x), float(y)) if n_press == 1 else None
 
         def _on_released(_gesture, n_press, x, y):
-            if n_press != 1:
+            press_xy = getattr(view, "_act_press_xy", None)
+            view._act_press_xy = None
+            if n_press != 1 or press_xy is None:
+                return
+            if abs(float(x) - press_xy[0]) > 6.0 or abs(float(y) - press_xy[1]) > 6.0:
                 return
             buf = view.get_buffer()
             if not buf or buf.get_has_selection():
                 return
-            sections = getattr(buf, "_activity_sections", None)
-            if not sections:
-                return
-            try:
-                bx, by = view.window_to_buffer_coords(Gtk.TextWindowType.WIDGET, int(round(x)), int(round(y)))
-                res = view.get_iter_at_location(bx, by)
-                ok = res[0] if isinstance(res, (tuple, list)) else getattr(res, "found", True)
-                it = res[1] if isinstance(res, (tuple, list)) else getattr(res, "iter", res)
-                if not ok or it is None:
-                    return
-                for tag in it.get_tags():
-                    tname = tag.get_property("name")
-                    if tname in sections:
-                        cls.toggle_activity_section(sections[tname])
-                        break
-            except Exception:
-                pass
+            sec = cls._find_activity_section_at(view, x, y)
+            if sec is not None:
+                cls.toggle_activity_section(sec)
 
+        click.connect("pressed", _on_pressed)
         click.connect("released", _on_released)
         view.add_controller(click)
 
         motion = Gtk.EventControllerMotion.new()
 
         def _on_motion(_ctrl, x, y):
-            buf = view.get_buffer()
-            sections = getattr(buf, "_activity_sections", None) if buf else None
-            over_hdr = False
-            if sections:
-                try:
-                    bx, by = view.window_to_buffer_coords(Gtk.TextWindowType.WIDGET, int(round(x)), int(round(y)))
-                    res = view.get_iter_at_location(bx, by)
-                    ok = res[0] if isinstance(res, (tuple, list)) else getattr(res, "found", True)
-                    it = res[1] if isinstance(res, (tuple, list)) else getattr(res, "iter", res)
-                    if ok and it is not None:
-                        for tag in it.get_tags():
-                            if tag.get_property("name") in sections:
-                                over_hdr = True
-                                break
-                except Exception:
-                    pass
+            over_hdr = cls._find_activity_section_at(view, x, y) is not None
             try:
                 view.set_cursor_from_name("pointer" if over_hdr else "text")
             except Exception:
@@ -1161,6 +1186,22 @@ class TerminalRenderer:
                             pass
                         return False
                     GLib.idle_add(_scroll_hdr)
+                elif not section.collapsed and was_collapsed and not section.header_start_mark.get_deleted():
+                    def _reveal_expanded():
+                        try:
+                            if not section.header_start_mark.get_deleted():
+                                vr = section.view.get_visible_rect()
+                                hl = section.view.get_iter_location(
+                                    section.buffer.get_iter_at_mark(section.header_start_mark)
+                                )
+                                end_mark = section.footer_end_mark if not section.footer_end_mark.get_deleted() else section.details_end_mark
+                                el = section.view.get_iter_location(section.buffer.get_iter_at_mark(end_mark))
+                                if vr.height > 0 and hl.y >= vr.y and (el.y + el.height) > (vr.y + vr.height):
+                                    section.view.scroll_to_mark(section.header_start_mark, 0.05, True, 0.0, 0.0)
+                        except Exception:
+                            pass
+                        return False
+                    GLib.idle_add(_reveal_expanded)
             except Exception:
                 pass
 
@@ -1196,16 +1237,28 @@ class TerminalRenderer:
         Detects if the user manually scrolled up (to read history) and pauses autoscroll until
         the user scrolls back near the bottom.
         """
-        if not view or getattr(view, "_autoscroll_initialized", False):
+        if not view:
             return
-        view._autoscroll_initialized = True
-        view._autoscroll = True
-        view._programmatic_scroll = False
-        view._scroll_pending = False
 
-        adj = view.get_vadjustment()
-        if not adj:
+        if not getattr(view, "_autoscroll_initialized", False):
+            view._autoscroll_initialized = True
+            view._autoscroll = True
+            view._programmatic_scroll = False
+            view._scroll_pending = False
+            if hasattr(view, "connect"):
+                try:
+                    view.connect("notify::vadjustment", lambda v, _p: cls._bind_autoscroll_adj(v))
+                except Exception:
+                    pass
+
+        cls._bind_autoscroll_adj(view)
+
+    @classmethod
+    def _bind_autoscroll_adj(cls, view: Gtk.TextView) -> None:
+        adj = view.get_vadjustment() if hasattr(view, "get_vadjustment") else None
+        if not adj or getattr(adj, "_autoscroll_bound_view", None) is view:
             return
+        adj._autoscroll_bound_view = view
 
         def _on_value_changed(a):
             if getattr(view, "_programmatic_scroll", False):
@@ -1218,6 +1271,9 @@ class TerminalRenderer:
                 view._autoscroll = True
 
         def _on_changed(a):
+            buf = view.get_buffer() if hasattr(view, "get_buffer") else None
+            if buf and getattr(buf, "_welcome_centering", False):
+                return
             if getattr(view, "_autoscroll", True):
                 view._programmatic_scroll = True
                 try:
@@ -1235,16 +1291,24 @@ class TerminalRenderer:
         cls,
         view: Optional[Gtk.TextView],
         buffer: Optional[Gtk.TextBuffer] = None,
+        force: bool = False,
     ) -> None:
         """
         Smoothly and reliably scrolls the text view to the very end of the buffer without jumping.
-        Throttled to one idle frame so rapid successive text insertions don't thrash or jump.
+        Respects user scroll position when `force=False` so reading top text is never interrupted.
         """
         if not view:
             return
 
+        buf = buffer or (view.get_buffer() if hasattr(view, "get_buffer") else None)
+        if buf and getattr(buf, "_welcome_centering", False) and not force:
+            return
+
         cls.ensure_autoscroll_attached(view)
-        view._autoscroll = True
+        if force:
+            view._autoscroll = True
+        elif not getattr(view, "_autoscroll", True):
+            return
 
         if getattr(view, "_scroll_pending", False):
             return
@@ -1252,6 +1316,11 @@ class TerminalRenderer:
 
         def _do_scroll():
             view._scroll_pending = False
+            if not getattr(view, "_autoscroll", True):
+                return False
+            cur_buf = buffer or (view.get_buffer() if hasattr(view, "get_buffer") else None)
+            if cur_buf and getattr(cur_buf, "_welcome_centering", False) and not force:
+                return False
             try:
                 adj = view.get_vadjustment()
                 if adj:
@@ -1694,6 +1763,8 @@ class TerminalRenderer:
             origin = f"[Incoming · {source}]" + (f" · {cwd}" if cwd else "")
             cls.insert_text(buffer, view, f"{origin}\n", "system")
         cls.insert_text(buffer, view, f"› {text}\n", "prompt")
+        if view:
+            cls.scroll_to_bottom(view, buffer, force=True)
 
     @classmethod
     def insert_tool_line(
@@ -2737,5 +2808,5 @@ class TerminalRenderer:
             cls.insert_text(buffer, view, "[Info] No message history recorded in this session transcript.\n\n", "banner_center_hint")
 
         if view:
-            cls.scroll_to_bottom(view, buffer)
+            cls.scroll_to_bottom(view, buffer, force=True)
         return True

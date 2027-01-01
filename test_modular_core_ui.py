@@ -1903,8 +1903,19 @@ class TestWorkspaceLayout(unittest.TestCase):
         adj.set_value(200)
         self.assertFalse(getattr(view, "_autoscroll", True))
 
+        # Non-forced scroll_to_bottom (e.g. from streaming text) must NOT override pause
+        TerminalRenderer.scroll_to_bottom(view)
+        self.assertFalse(getattr(view, "_autoscroll", True))
+        self.assertEqual(adj.get_value(), 200.0)
+
         # User scrolls back to bottom (value=800, distance = 0 <= 35)
         adj.set_value(800)
+        self.assertTrue(getattr(view, "_autoscroll", False))
+
+        # Forced scroll_to_bottom (e.g. on new prompt) resumes autoscroll
+        adj.set_value(200)
+        self.assertFalse(getattr(view, "_autoscroll", True))
+        TerminalRenderer.scroll_to_bottom(view, force=True)
         self.assertTrue(getattr(view, "_autoscroll", False))
 
     def test_scroll_to_bottom_debouncing_and_smooth_update(self):
@@ -2791,6 +2802,26 @@ class TestWorkspaceLayout(unittest.TestCase):
         vis2 = tb.get_text(tb.get_start_iter(), tb.get_end_iter(), False)
         self.assertIn("Check File: ui/css.py (Ln 1)", vis2)
         self.assertNotIn("Run: $ ls -la", vis2)
+
+        # Verify row hit-testing works across the entire header row (left and right side)
+        win = Gtk.Window()
+        sw = Gtk.ScrolledWindow()
+        sw.set_child(tv)
+        win.set_child(sw)
+        win.set_default_size(600, 300)
+        win.present()
+        from gi.repository import GLib
+        ctx = GLib.MainContext.default()
+        for _ in range(10):
+            while ctx.pending():
+                ctx.iteration(False)
+        try:
+            hl = tv.get_iter_location(tb.get_iter_at_mark(explored_sec.header_start_mark))
+            wx, wy = tv.buffer_to_window_coords(Gtk.TextWindowType.WIDGET, hl.x + 5, hl.y + 5)
+            self.assertIs(TerminalRenderer._find_activity_section_at(tv, wx, wy), explored_sec)
+            self.assertIs(TerminalRenderer._find_activity_section_at(tv, 420, wy), explored_sec)
+        finally:
+            win.destroy()
 
 
 if __name__ == "__main__":

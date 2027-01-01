@@ -99,11 +99,11 @@ class SessionTab:
         except Exception:
             pass
 
-    def scroll_to_bottom(self):
+    def scroll_to_bottom(self, force: bool = False):
         """Scrolls this session terminal completely to the bottom (latest prompt and response)."""
         if self.term_view:
             from ui.terminal_renderer import TerminalRenderer
-            TerminalRenderer.scroll_to_bottom(self.term_view, self.term_buffer)
+            TerminalRenderer.scroll_to_bottom(self.term_view, self.term_buffer, force=force)
         if self.pip_card and hasattr(self.pip_card, "scroll_to_bottom"):
             self.pip_card.scroll_to_bottom()
 

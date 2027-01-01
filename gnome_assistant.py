@@ -173,6 +173,7 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
 
         # Global Window Shortcut Controller (Ctrl+B for sidebar toggle, Ctrl+Shift+E for explorer)
         key_ctrl = Gtk.EventControllerKey()
+        key_ctrl.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         def _on_key_pressed(controller, keyval, keycode, state):
             ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
             shift = bool(state & Gdk.ModifierType.SHIFT_MASK)
@@ -855,9 +856,9 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
         tab.term_buffer = view.get_buffer()
 
         TerminalRenderer.setup_tags(tab.term_buffer)
+        scroll.set_child(view)
         TerminalRenderer.ensure_autoscroll_attached(view)
         TerminalRenderer.ensure_activity_handlers_attached(view)
-        scroll.set_child(view)
 
         term_overlay = Gtk.Overlay()
         term_overlay.set_hexpand(True)
@@ -3397,6 +3398,8 @@ class SystemAssistantWindow(Adw.ApplicationWindow):
             )
 
         # Always scroll to the very bottom to display latest prompt and latest result
+        if getattr(target_tab, "term_view", None) is not None:
+            target_tab.term_view._autoscroll = True
         target_tab.scroll_to_bottom()
         return True
 
