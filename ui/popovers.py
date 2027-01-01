@@ -226,6 +226,8 @@ def create_account_popover(
     title_lbl = Gtk.Label(label="Accounts, Login & Model Limits")
     title_lbl.add_css_class("heading")
     title_lbl.set_halign(Gtk.Align.START)
+    title_lbl.set_max_width_chars(38)
+    title_lbl.set_ellipsize(Pango.EllipsizeMode.END)
     box.append(title_lbl)
 
     accounts = account_mgr.get_accounts() if account_mgr else []
@@ -249,14 +251,29 @@ def create_account_popover(
             q_lbl = Gtk.Label(label=f"Quota · {summary}")
             q_lbl.add_css_class("dim-label")
             q_lbl.set_halign(Gtk.Align.START)
+            q_lbl.set_xalign(0.0)
+            q_lbl.set_wrap(True)
+            q_lbl.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            q_lbl.set_max_width_chars(44)
             box.append(q_lbl)
         elif agy_cache.get("status") == "pending" and active_email:
             q_lbl = Gtk.Label(label=f"Quota · Fetching live limits for {active_email}...")
             q_lbl.add_css_class("dim-label")
             q_lbl.set_halign(Gtk.Align.START)
+            q_lbl.set_xalign(0.0)
+            q_lbl.set_wrap(True)
+            q_lbl.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            q_lbl.set_max_width_chars(44)
             box.append(q_lbl)
     except Exception:
         pass
+
+    group_scroll = Gtk.ScrolledWindow()
+    group_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+    group_scroll.set_propagate_natural_width(False)
+    group_scroll.set_propagate_natural_height(True)
+    group_scroll.set_max_content_height(320)
+    group_scroll.set_size_request(340, -1)
 
     group = Adw.PreferencesGroup()
     if accounts:
@@ -264,6 +281,8 @@ def create_account_popover(
             email = acc.get("email", "")
             row = Adw.ActionRow()
             row.set_title(html.escape(email))
+            if hasattr(row, "set_title_lines"):
+                row.set_title_lines(1)
             lim_summary = ""
             models_summary = ""
             try:
@@ -285,7 +304,7 @@ def create_account_popover(
             if models_summary:
                 sub_parts.append(models_summary)
             if hasattr(row, "set_subtitle_lines"):
-                row.set_subtitle_lines(0)
+                row.set_subtitle_lines(3)
             row.set_subtitle(html.escape(" • ".join(sub_parts)))
             row.set_activatable(True)
 
@@ -308,7 +327,8 @@ def create_account_popover(
         empty_row.set_subtitle("Sign in with Google or connect any AI API key")
         group.add(empty_row)
 
-    box.append(group)
+    group_scroll.set_child(group)
+    box.append(group_scroll)
 
     if on_login:
         login_btn = Gtk.Button(label="Sign in with Google (agy login)")

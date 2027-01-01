@@ -14,8 +14,9 @@ import json
 import os
 import re
 import socket
+from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import gi
 gi.require_version("Gtk", "4.0")
@@ -24,6 +25,25 @@ from gi.repository import GLib, Gtk, Pango
 
 from core.config import AVAILABLE_MODES, DEFAULT_MODEL_NAME, SLASH_COMMANDS
 from core.decorators import safe_call
+
+
+@dataclass
+class ActivitySection:
+    """Collapsible line-by-line agent activity & execution history block in a TextBuffer."""
+    section_id: int
+    buffer: Gtk.TextBuffer
+    title: str
+    header_tag: Gtk.TextTag
+    details_tag: Gtk.TextTag
+    header_start_mark: Gtk.TextMark
+    header_end_mark: Gtk.TextMark
+    details_start_mark: Gtk.TextMark
+    details_end_mark: Gtk.TextMark
+    collapsed: bool = False
+    is_running: bool = True
+    step_count: int = 0
+    elapsed: Optional[float] = None
+    view: Optional[Gtk.TextView] = None
 
 
 class TerminalRenderer:
@@ -145,6 +165,26 @@ class TerminalRenderer:
             "justification": Gtk.Justification.CENTER,
         },
         # Agent reasoning, tool activity and reply blocks — clean, modern, professional
+        "act_hdr_chev": {
+            "foreground": "#79b7ee",
+            "weight": Pango.Weight.BOLD,
+            "paragraph-background": "#18181b",
+        },
+        "act_hdr_title": {
+            "foreground": "#cbd5e1",
+            "weight": Pango.Weight.BOLD,
+            "paragraph-background": "#18181b",
+        },
+        "act_hdr_meta": {
+            "foreground": "#94a3b8",
+            "paragraph-background": "#18181b",
+        },
+        "act_hdr_pill": {
+            "foreground": "#79b7ee",
+            "background": "#232834",
+            "weight": Pango.Weight.BOLD,
+            "paragraph-background": "#18181b",
+        },
         "thinking_hdr": {"foreground": "#a78bfa", "weight": Pango.Weight.BOLD},
         "thinking": {"foreground": "#cbd5e1", "style": Pango.Style.ITALIC},
         "thinking_anim": {"foreground": "#a78bfa", "weight": Pango.Weight.BOLD},
@@ -394,6 +434,14 @@ class TerminalRenderer:
         return "╰" + "─" * (cls.BOX_WIDTH - 1) + "\n"
 
     @classmethod
+    def _get_insert_iter(cls, buffer: Gtk.TextBuffer) -> Gtk.TextIter:
+        """Returns the active insertion mark iter (e.g. inside an ActivitySection) or buffer end."""
+        mark = getattr(buffer, "_active_insert_mark", None)
+        if mark is not None and not mark.get_deleted():
+            return buffer.get_iter_at_mark(mark)
+        return buffer.get_end_iter()
+
+    @classmethod
     def insert_text(
         cls,
         buffer: Gtk.TextBuffer,
@@ -403,13 +451,13 @@ class TerminalRenderer:
         max_lines: int = 5000,
     ) -> None:
         """
-        Inserts text safely at the buffer end, clamps total lines to max_lines,
+        Inserts text safely at the buffer end (or active insertion mark), clamps total lines to max_lines,
         and scrolls the view to bottom.
         """
         if not buffer:
             return
 
-        end_iter = buffer.get_end_iter()
+        end_iter = cls._get_insert_iter(buffer)
         if tag_name:
             tag = buffer.get_tag_table().lookup(tag_name)
             if tag:
@@ -428,11 +476,282 @@ class TerminalRenderer:
                 res = buffer.get_iter_at_line(excess)
                 cut_iter = res.iter if hasattr(res, "iter") else (res[1] if isinstance(res, (tuple, list)) else res)
                 buffer.delete(start_iter, cut_iter)
+                sections = getattr(buffer, "_activity_sections", None)
+                if sections:
+                    stale = [
+                        k for k, sec in sections.items()
+                        if sec.header_start_mark.get_deleted() or sec.details_end_mark.get_deleted()
+                    ]
+                    for k in stale:
+                        sections.pop(k, None)
         except Exception:
             pass
 
-        if view:
+        if view and not getattr(buffer, "_suppress_autoscroll", False):
             cls.scroll_to_bottom(view, buffer)
+
+    @classmethod
+    def ensure_activity_handlers_attached(cls, view: Optional[Gtk.TextView]) -> None:
+        """Attaches click-to-toggle and pointer hover cursor for collapsible ActivitySection headers."""
+        if not view or getattr(view, "_activity_handlers_attached", False):
+            return
+        view._activity_handlers_attached = True
+
+        click = Gtk.GestureClick.new()
+        click.set_button(1)
+
+        def _on_released(_gesture, n_press, x, y):
+            if n_press != 1:
+                return
+            buf = view.get_buffer()
+            if not buf or buf.get_has_selection():
+                return
+            sections = getattr(buf, "_activity_sections", None)
+            if not sections:
+                return
+            try:
+                bx, by = view.window_to_buffer_coords(Gtk.TextWindowType.WIDGET, int(round(x)), int(round(y)))
+                res = view.get_iter_at_location(bx, by)
+                ok = res[0] if isinstance(res, (tuple, list)) else getattr(res, "found", True)
+                it = res[1] if isinstance(res, (tuple, list)) else getattr(res, "iter", res)
+                if not ok or it is None:
+                    return
+                for tag in it.get_tags():
+                    tname = tag.get_property("name")
+                    if tname in sections:
+                        cls.toggle_activity_section(sections[tname])
+                        break
+            except Exception:
+                pass
+
+        click.connect("released", _on_released)
+        view.add_controller(click)
+
+        motion = Gtk.EventControllerMotion.new()
+
+        def _on_motion(_ctrl, x, y):
+            buf = view.get_buffer()
+            sections = getattr(buf, "_activity_sections", None) if buf else None
+            over_hdr = False
+            if sections:
+                try:
+                    bx, by = view.window_to_buffer_coords(Gtk.TextWindowType.WIDGET, int(round(x)), int(round(y)))
+                    res = view.get_iter_at_location(bx, by)
+                    ok = res[0] if isinstance(res, (tuple, list)) else getattr(res, "found", True)
+                    it = res[1] if isinstance(res, (tuple, list)) else getattr(res, "iter", res)
+                    if ok and it is not None:
+                        for tag in it.get_tags():
+                            if tag.get_property("name") in sections:
+                                over_hdr = True
+                                break
+                except Exception:
+                    pass
+            try:
+                view.set_cursor_from_name("pointer" if over_hdr else "text")
+            except Exception:
+                pass
+
+        def _on_leave(_ctrl):
+            try:
+                view.set_cursor_from_name("text")
+            except Exception:
+                pass
+
+        motion.connect("motion", _on_motion)
+        motion.connect("leave", _on_leave)
+        view.add_controller(motion)
+
+    @classmethod
+    def begin_activity_section(
+        cls,
+        buffer: Gtk.TextBuffer,
+        view: Optional[Gtk.TextView],
+        title: str = "Agent Activity",
+        collapsed: bool = False,
+    ) -> ActivitySection:
+        """Creates a collapsible line-by-line agent activity & history section in the buffer."""
+        cls.setup_tags(buffer)
+        if view:
+            cls.ensure_activity_handlers_attached(view)
+        cls._ensure_blank_line(buffer, view, "system")
+
+        sid = getattr(buffer, "_next_activity_id", 0) + 1
+        buffer._next_activity_id = sid
+        tt = buffer.get_tag_table()
+
+        hdr_name = f"act_hdr_{sid}"
+        det_name = f"act_det_{sid}"
+        header_tag = tt.lookup(hdr_name)
+        if header_tag is None:
+            header_tag = Gtk.TextTag(name=hdr_name)
+            tt.add(header_tag)
+        details_tag = tt.lookup(det_name)
+        if details_tag is None:
+            details_tag = Gtk.TextTag(name=det_name)
+            tt.add(details_tag)
+        details_tag.set_property("invisible", bool(collapsed))
+
+        header_start_mark = buffer.create_mark(None, buffer.get_end_iter(), True)
+        header_end_mark = buffer.create_mark(None, buffer.get_end_iter(), True)
+        buffer.insert(buffer.get_end_iter(), "\n")
+
+        details_start_mark = buffer.create_mark(None, buffer.get_end_iter(), True)
+        details_end_mark = buffer.create_mark(None, buffer.get_end_iter(), True)
+        # Keep one blank separator outside details_end_mark so collapsed state stays cleanly spaced
+        buffer.insert(buffer.get_end_iter(), "\n")
+
+        section = ActivitySection(
+            section_id=sid,
+            buffer=buffer,
+            title=title,
+            header_tag=header_tag,
+            details_tag=details_tag,
+            header_start_mark=header_start_mark,
+            header_end_mark=header_end_mark,
+            details_start_mark=details_start_mark,
+            details_end_mark=details_end_mark,
+            collapsed=bool(collapsed),
+            is_running=True,
+            step_count=0,
+            elapsed=None,
+            view=view,
+        )
+        if not hasattr(buffer, "_activity_sections") or buffer._activity_sections is None:
+            buffer._activity_sections = {}
+        buffer._activity_sections[hdr_name] = section
+
+        cls._render_activity_header(section)
+        if view and not getattr(buffer, "_suppress_autoscroll", False):
+            cls.scroll_to_bottom(view, buffer)
+        return section
+
+    @classmethod
+    def _render_activity_header(cls, section: ActivitySection) -> None:
+        """Re-renders the clickable header line of an ActivitySection in place."""
+        buf = section.buffer
+        if not buf or section.header_start_mark.get_deleted() or section.header_end_mark.get_deleted():
+            return
+
+        hs = buf.get_iter_at_mark(section.header_start_mark)
+        he = buf.get_iter_at_mark(section.header_end_mark)
+        buf.delete(hs, he)
+
+        tmp_he = buf.create_mark(None, buf.get_iter_at_mark(section.header_start_mark), False)
+        tt = buf.get_tag_table()
+
+        def _put(text: str, style_tag_name: str) -> None:
+            if not text:
+                return
+            it = buf.get_iter_at_mark(tmp_he)
+            style_tag = tt.lookup(style_tag_name)
+            if style_tag is not None:
+                buf.insert_with_tags(it, text, section.header_tag, style_tag)
+            else:
+                buf.insert_with_tags(it, text, section.header_tag)
+
+        if not section.is_running and section.step_count == 0:
+            _put("· ", "act_hdr_meta")
+            _put(section.title, "act_hdr_title")
+            if section.elapsed is not None:
+                _put(f" · {section.elapsed:.1f}s", "act_hdr_meta")
+        else:
+            chev = "▸ " if section.collapsed else "▾ "
+            _put(chev, "act_hdr_chev")
+            _put(section.title, "act_hdr_title")
+            n = section.step_count
+            meta_bits = [f"{n} step{'s' if n != 1 else ''}"]
+            if section.is_running:
+                meta_bits.append("Working…")
+            elif section.elapsed is not None:
+                meta_bits.append(f"{section.elapsed:.1f}s")
+            _put(" · " + " · ".join(meta_bits), "act_hdr_meta")
+            _put("  ", "act_hdr_meta")
+            _put(" Show details " if section.collapsed else " Hide details ", "act_hdr_pill")
+
+        buf.move_mark(section.header_end_mark, buf.get_iter_at_mark(tmp_he))
+        buf.delete_mark(tmp_he)
+
+    @classmethod
+    def append_activity_detail(
+        cls,
+        section: Optional[ActivitySection],
+        buffer: Gtk.TextBuffer,
+        view: Optional[Gtk.TextView],
+        render_fn: Callable[[], None],
+        count_step: bool = True,
+    ) -> None:
+        """
+        Appends a line-by-line detail block inside `section`.
+        If `section` is collapsed, the inserted content is immediately tagged invisible
+        and only the header summary updates; expanding reveals all recorded details.
+        """
+        if section is None or section.details_end_mark.get_deleted():
+            render_fn()
+            return
+
+        ins_it = buffer.get_iter_at_mark(section.details_end_mark)
+        tmp_start = buffer.create_mark(None, ins_it, True)
+        tmp_end = buffer.create_mark(None, ins_it, False)
+
+        prev_mark = getattr(buffer, "_active_insert_mark", None)
+        prev_suppress = getattr(buffer, "_suppress_autoscroll", False)
+        buffer._active_insert_mark = tmp_end
+        buffer._suppress_autoscroll = bool(section.collapsed)
+        try:
+            render_fn()
+        finally:
+            buffer._active_insert_mark = prev_mark
+            buffer._suppress_autoscroll = prev_suppress
+
+        start_it = buffer.get_iter_at_mark(tmp_start)
+        end_it = buffer.get_iter_at_mark(tmp_end)
+        buffer.apply_tag(section.details_tag, start_it, end_it)
+        buffer.move_mark(section.details_end_mark, end_it)
+        buffer.delete_mark(tmp_start)
+        buffer.delete_mark(tmp_end)
+
+        if count_step:
+            section.step_count += 1
+        cls._render_activity_header(section)
+
+        if view and not section.collapsed:
+            cls.scroll_to_bottom(view, buffer)
+
+    @classmethod
+    def set_activity_collapsed(cls, section: Optional[ActivitySection], collapsed: bool) -> None:
+        """Collapses or expands an ActivitySection, hiding or revealing all details."""
+        if not section:
+            return
+        section.collapsed = bool(collapsed)
+        section.details_tag.set_property("invisible", section.collapsed)
+        cls._render_activity_header(section)
+        if section.view is not None:
+            try:
+                section.view.queue_draw()
+            except Exception:
+                pass
+
+    @classmethod
+    def toggle_activity_section(cls, section: Optional[ActivitySection]) -> bool:
+        """Toggles collapse/expand state of an ActivitySection and returns new collapsed state."""
+        if not section:
+            return False
+        cls.set_activity_collapsed(section, not section.collapsed)
+        return section.collapsed
+
+    @classmethod
+    def finish_activity_section(
+        cls,
+        section: Optional[ActivitySection],
+        elapsed: Optional[float] = None,
+    ) -> None:
+        """Marks an ActivitySection as completed and refreshes its header."""
+        if not section:
+            return
+        section.is_running = False
+        if elapsed is not None:
+            section.elapsed = elapsed
+        cls._render_activity_header(section)
 
     @classmethod
     def ensure_autoscroll_attached(cls, view: Optional[Gtk.TextView]) -> None:
@@ -641,7 +960,7 @@ class TerminalRenderer:
         def put(text: str, *tags: str) -> None:
             if not text:
                 return
-            it = buffer.get_end_iter()
+            it = cls._get_insert_iter(buffer)
             names = [t for t in tags if buffer.get_tag_table().lookup(t) is not None]
             if names:
                 buffer.insert_with_tags_by_name(it, text, *names)
@@ -796,7 +1115,7 @@ class TerminalRenderer:
         def put(text: str, *tags: str) -> None:
             if not text:
                 return
-            it = buffer.get_end_iter()
+            it = cls._get_insert_iter(buffer)
             names = [t for t in tags if buffer.get_tag_table().lookup(t) is not None]
             if names:
                 buffer.insert_with_tags_by_name(it, text, *names)
@@ -852,7 +1171,7 @@ class TerminalRenderer:
         def put(text: str, *tags: str) -> None:
             if not text:
                 return
-            it = buffer.get_end_iter()
+            it = cls._get_insert_iter(buffer)
             names = [t for t in tags if buffer.get_tag_table().lookup(t) is not None]
             if names:
                 buffer.insert_with_tags_by_name(it, text, *names)
@@ -917,7 +1236,7 @@ class TerminalRenderer:
         # 3. Editor Footer: ╰───────────────────────────────────────────
         put("╰" + "─" * (cls.BOX_WIDTH - 1) + "\n", "code_editor_ftr")
         put("\n", "out")
-        if view:
+        if view and not getattr(buffer, "_suppress_autoscroll", False):
             cls.scroll_to_bottom(view, buffer)
 
     # --------------------------------------------------------------------------
@@ -963,7 +1282,7 @@ class TerminalRenderer:
         try:
             if not buffer or buffer.get_char_count() == 0:
                 return
-            end = buffer.get_end_iter()
+            end = cls._get_insert_iter(buffer)
             p1 = end.copy()
             if not p1.backward_char():
                 cls.insert_text(buffer, view, "\n\n", tag)
@@ -1000,7 +1319,7 @@ class TerminalRenderer:
         # streamed delta did not end with a newline.
         try:
             if buffer and buffer.get_char_count() > 0:
-                end = buffer.get_end_iter()
+                end = cls._get_insert_iter(buffer)
                 prev = end.copy()
                 if prev.backward_char():
                     last = buffer.get_text(prev, end, True)
@@ -1029,7 +1348,7 @@ class TerminalRenderer:
         def put(text: str, *tags: str) -> None:
             if not text:
                 return
-            it = buffer.get_end_iter()
+            it = cls._get_insert_iter(buffer)
             names = [t for t in tags if buffer.get_tag_table().lookup(t) is not None]
             if names:
                 buffer.insert_with_tags_by_name(it, text, *names)
@@ -1081,7 +1400,7 @@ class TerminalRenderer:
         def put(text: str, *tags: str) -> None:
             if not text:
                 return
-            it = buffer.get_end_iter()
+            it = cls._get_insert_iter(buffer)
             names = [t for t in tags if buffer.get_tag_table().lookup(t) is not None]
             if names:
                 buffer.insert_with_tags_by_name(it, text, *names)
@@ -1205,7 +1524,7 @@ class TerminalRenderer:
         def put(text: str, *tags: str) -> None:
             if not text:
                 return
-            it = buffer.get_end_iter()
+            it = cls._get_insert_iter(buffer)
             names = [t for t in tags if buffer.get_tag_table().lookup(t) is not None]
             if names:
                 buffer.insert_with_tags_by_name(it, text, *names)
@@ -1820,6 +2139,7 @@ class TerminalRenderer:
         cls.insert_text(buffer, view, "\n" + cls._rule() + "\n", "diff_chunk_hdr")
 
         has_content = False
+        active_activity: Optional[ActivitySection] = None
         try:
             with open(transcript_path, "r", encoding="utf-8") as f:
                 for line in f:
@@ -1835,6 +2155,9 @@ class TerminalRenderer:
 
                     # 1. User Input Turn
                     if step_type == "USER_INPUT":
+                        if active_activity is not None:
+                            cls.finish_activity_section(active_activity)
+                            active_activity = None
                         content = step_dict.get("content", "")
                         if "<USER_REQUEST>" in content:
                             content = content.split("<USER_REQUEST>")[1].split("</USER_REQUEST>")[0]
@@ -1846,14 +2169,26 @@ class TerminalRenderer:
 
                     # 2. Planner / Agent Execution Turn
                     elif step_type == "PLANNER_RESPONSE":
-                        # Agent Thinking
                         thinking = cls.clean_text(step_dict.get("thinking", "")).strip()
+                        tool_calls = step_dict.get("tool_calls", [])
+                        resp = cls.clean_text(step_dict.get("content", "")).strip()
+
+                        if (thinking or tool_calls) and active_activity is None:
+                            active_activity = cls.begin_activity_section(
+                                buffer, view, title="Agent Activity", collapsed=False
+                            )
+
+                        # Agent Thinking
                         if thinking:
-                            cls.insert_thinking_block(buffer, view, thinking)
+                            cls.append_activity_detail(
+                                active_activity,
+                                buffer,
+                                view,
+                                lambda th=thinking: cls.insert_thinking_block(buffer, view, th),
+                            )
                             has_content = True
 
                         # Tool Calls
-                        tool_calls = step_dict.get("tool_calls", [])
                         for tc in tool_calls:
                             name = tc.get("name", "")
                             args = tc.get("args", {})
@@ -1867,29 +2202,69 @@ class TerminalRenderer:
                                             c = f_disk.read(200000)
                                     except Exception:
                                         pass
-                                cls.insert_code_write(buffer, view, path, c)
+                                cls.append_activity_detail(
+                                    active_activity,
+                                    buffer,
+                                    view,
+                                    lambda p=path, body=c: cls.insert_code_write(buffer, view, p, body),
+                                )
                             elif name == "edit_file":
                                 from core.runner import extract_edit_pairs
                                 path = cls.clean_text(args.get("Path", args.get("path", args.get("file_path", "file"))))
                                 edit_pairs = extract_edit_pairs(args)
                                 tgt, rpl = edit_pairs[0] if edit_pairs else ("", "")
                                 start_ln = args.get("_start_line")
-                                cls.insert_code_diff(buffer, view, path, tgt, rpl, start_ln, edits=edit_pairs or None)
+                                cls.append_activity_detail(
+                                    active_activity,
+                                    buffer,
+                                    view,
+                                    lambda p=path, t=tgt, r=rpl, sl=start_ln, ep=edit_pairs: cls.insert_code_diff(
+                                        buffer, view, p, t, r, sl, edits=ep or None
+                                    ),
+                                )
                             elif name == "read_file":
                                 path = cls.clean_text(args.get("Path", "file"))
                                 start_ln = cls.clean_text(args.get("StartLine", 1))
-                                cls.insert_tool_line(buffer, view, f"Check File: {path} (Ln {start_ln})")
+                                cls.append_activity_detail(
+                                    active_activity,
+                                    buffer,
+                                    view,
+                                    lambda p=path, sl=start_ln: cls.insert_tool_line(buffer, view, f"Check File: {p} (Ln {sl})"),
+                                )
                             elif name == "run_command":
                                 cmd = cls.clean_text(args.get("CommandLine", ""))
-                                cls.insert_tool_line(buffer, view, f"Run: $ {cmd}")
+                                cls.append_activity_detail(
+                                    active_activity,
+                                    buffer,
+                                    view,
+                                    lambda c_str=cmd: cls.insert_tool_line(buffer, view, f"Run: $ {c_str}"),
+                                )
                             else:
-                                cls.insert_tool_line(buffer, view, f"Tool: {name}")
+                                cls.append_activity_detail(
+                                    active_activity,
+                                    buffer,
+                                    view,
+                                    lambda n=name: cls.insert_tool_line(buffer, view, f"Tool: {n}"),
+                                )
                             has_content = True
 
-                        # Agent Final Response
-                        resp = cls.clean_text(step_dict.get("content", "")).strip()
+                        # Agent Final Response (or intermediate narration if tool_calls present)
                         if resp:
-                            cls.insert_response_block(buffer, view, resp)
+                            if tool_calls and active_activity is not None:
+                                preview_note = resp.splitlines()[0][:140]
+                                if preview_note:
+                                    cls.append_activity_detail(
+                                        active_activity,
+                                        buffer,
+                                        view,
+                                        lambda note=preview_note: cls.insert_tool_line(buffer, view, f"Step: {note}"),
+                                        count_step=False,
+                                    )
+                            else:
+                                if active_activity is not None:
+                                    cls.finish_activity_section(active_activity)
+                                    active_activity = None
+                                cls.insert_response_block(buffer, view, resp)
                             has_content = True
 
                     # 3. Tool / Command Execution Output
@@ -1901,11 +2276,25 @@ class TerminalRenderer:
                                 preview = "\n".join(lines[:20]) + f"\n... ({len(lines) - 20} more output lines) ...\n\n"
                             else:
                                 preview = out + "\n\n"
-                            cls.insert_text(buffer, view, preview, "tool_out")
+                            if active_activity is None:
+                                active_activity = cls.begin_activity_section(
+                                    buffer, view, title="Agent Activity", collapsed=False
+                                )
+                            cls.append_activity_detail(
+                                active_activity,
+                                buffer,
+                                view,
+                                lambda p=preview: cls.insert_text(buffer, view, p, "tool_out"),
+                                count_step=False,
+                            )
                             has_content = True
 
         except Exception as exc:
             cls.insert_text(buffer, view, f"[Error] Error parsing conversation log: {exc}\n\n", "stderr")
+        finally:
+            if active_activity is not None:
+                cls.finish_activity_section(active_activity)
+                active_activity = None
 
         if not has_content:
             cls.insert_text(buffer, view, "[Info] No message history recorded in this session transcript.\n\n", "banner_center_hint")

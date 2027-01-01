@@ -2632,6 +2632,66 @@ class TestWorkspaceLayout(unittest.TestCase):
                 ratio_1=orig_ws.get("paned_ratio_1", 0.55),
             )
 
+    def test_collapsible_agent_activity_history(self):
+        try:
+            import gi
+            gi.require_version("Gtk", "4.0")
+            from gi.repository import Gtk
+        except (ImportError, ModuleNotFoundError):
+            self.skipTest("PyGObject (gi) not installed")
+        from ui.terminal_renderer import TerminalRenderer
+
+        tb = Gtk.TextBuffer()
+        tv = Gtk.TextView.new_with_buffer(tb)
+        TerminalRenderer.setup_tags(tb)
+
+        sec = TerminalRenderer.begin_activity_section(
+            tb, tv, title="Agent · Test Model", collapsed=False
+        )
+        TerminalRenderer.append_activity_detail(
+            sec, tb, tv,
+            lambda: TerminalRenderer.insert_thinking_block(tb, tv, "Inspecting files line by line"),
+        )
+        TerminalRenderer.append_activity_detail(
+            sec, tb, tv,
+            lambda: TerminalRenderer.insert_tool_line(tb, tv, "Check File: app.py (Ln 1)"),
+        )
+        TerminalRenderer.insert_response_block(tb, tv, "Final answer stays visible.")
+
+        # Expanded: user sees all history line by line
+        vis_open = tb.get_text(tb.get_start_iter(), tb.get_end_iter(), False)
+        self.assertIn("Hide details", vis_open)
+        self.assertIn("Inspecting files line by line", vis_open)
+        self.assertIn("Check File: app.py (Ln 1)", vis_open)
+        self.assertIn("Final answer stays visible.", vis_open)
+
+        # Collapse: hides all details, keeps summary header & final answer
+        TerminalRenderer.set_activity_collapsed(sec, True)
+        vis_collapsed = tb.get_text(tb.get_start_iter(), tb.get_end_iter(), False)
+        self.assertIn("Show details", vis_collapsed)
+        self.assertNotIn("Inspecting files line by line", vis_collapsed)
+        self.assertNotIn("Check File: app.py (Ln 1)", vis_collapsed)
+        self.assertIn("Final answer stays visible.", vis_collapsed)
+
+        # Appending new step while collapsed keeps details hidden until expanded
+        TerminalRenderer.append_activity_detail(
+            sec, tb, tv,
+            lambda: TerminalRenderer.insert_tool_line(tb, tv, "Run: $ pytest -q"),
+        )
+        vis_still_collapsed = tb.get_text(tb.get_start_iter(), tb.get_end_iter(), False)
+        self.assertIn("3 steps", vis_still_collapsed)
+        self.assertNotIn("Run: $ pytest -q", vis_still_collapsed)
+
+        # Expand again: all details (including new step) become visible
+        TerminalRenderer.toggle_activity_section(sec)
+        TerminalRenderer.finish_activity_section(sec, elapsed=1.5)
+        vis_reopened = tb.get_text(tb.get_start_iter(), tb.get_end_iter(), False)
+        self.assertIn("Hide details", vis_reopened)
+        self.assertIn("1.5s", vis_reopened)
+        self.assertIn("Inspecting files line by line", vis_reopened)
+        self.assertIn("Check File: app.py (Ln 1)", vis_reopened)
+        self.assertIn("Run: $ pytest -q", vis_reopened)
+
 
 if __name__ == "__main__":
     unittest.main()

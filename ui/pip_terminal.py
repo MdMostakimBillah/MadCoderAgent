@@ -583,6 +583,7 @@ class PipTerminalCard(Gtk.Box):
         scrolled.set_child(self.pip_view)
         from ui.terminal_renderer import TerminalRenderer
         TerminalRenderer.ensure_autoscroll_attached(self.pip_view)
+        TerminalRenderer.ensure_activity_handlers_attached(self.pip_view)
 
         self.body_box.append(scrolled)
         self.scrolled_window = scrolled

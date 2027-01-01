@@ -763,6 +763,56 @@ class TestAccountSwitchModelLimits(unittest.TestCase):
             self.assertIn("3 models", dlg._rendered_rows[1].get_subtitle())
             self.assertTrue(dlg._rendered_rows[1].get_expanded())
 
+    def test_account_popover_stays_compact_with_many_models(self):
+        import gi
+        gi.require_version("Gtk", "4.0")
+        gi.require_version("Adw", "1")
+        from gi.repository import Gtk
+        from core.model_limits import model_limit_fetcher
+        from ui.popovers import create_account_popover
+
+        long_models = [
+            {"id": f"model-{i}", "name": f"Super Long Reasoning Model Name {i} (Thinking)", "description": ""}
+            for i in range(8)
+        ]
+        with mock.patch.object(
+            model_limit_fetcher,
+            "_agy_cache",
+            {
+                "installed": True,
+                "logged_in": True,
+                "email": "alice@gmail.com",
+                "status": "ok",
+                "groups": [
+                    {"name": "Gemini Pro Models", "buckets": [{"window": "5h", "remaining_pct": 90.0}]},
+                    {"name": "Claude Sonnet Models", "buckets": [{"window": "5h", "remaining_pct": 85.0}]},
+                ],
+            },
+        ), mock.patch.object(
+            model_limit_fetcher,
+            "_agy_by_email",
+            {
+                "alice@gmail.com": {
+                    "email": "alice@gmail.com",
+                    "groups": [{"name": "Gemini Pro Models", "buckets": [{"window": "5h", "remaining_pct": 90.0}]}],
+                    "models": long_models,
+                },
+            },
+        ):
+            mgr = mock.MagicMock()
+            mgr.get_active_email.return_value = "alice@gmail.com"
+            mgr.get_accounts.return_value = [{"email": "alice@gmail.com", "tier": "Signed in"}]
+            pop = create_account_popover(
+                parent_btn=Gtk.Button(),
+                account_mgr=mgr,
+                on_switch_account=lambda _e: None,
+                on_manage_accounts=lambda: None,
+            )
+            box = pop.get_child()
+            min_w, nat_w, _, _ = box.measure(Gtk.Orientation.HORIZONTAL, -1)
+            self.assertLessEqual(min_w, 420)
+            self.assertLessEqual(nat_w, 420)
+
 
 if __name__ == "__main__":
     unittest.main()
